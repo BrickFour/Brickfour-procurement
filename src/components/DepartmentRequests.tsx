@@ -1,6 +1,7 @@
 import { useMemo, useState, FormEvent } from 'react';
 import type { ProjectRequirement, User } from '../types';
 import { departmentProjectId, submitRequestForApproval } from '../lib/rfqDispatch';
+import PrFormButton from './PrFormButton';
 import { Plus, X, Send, ClipboardList, Loader2, CheckCircle2 } from 'lucide-react';
 
 const CATEGORIES = ['Office Supplies', 'Stationery', 'IT Equipment & Software', 'Furniture', 'Marketing Material', 'Services', 'Others'];
@@ -121,7 +122,11 @@ export default function DepartmentRequests({
                         <div className="font-semibold text-slate-900">{pr.materialName}</div>
                         <div className="text-xs text-slate-500">{pr.category}</div>
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-600">{pr.id}<div className="font-sans text-slate-500">{pr.createdAt}</div></td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                        {pr.id}
+                        <div className="font-sans text-slate-500">{pr.createdAt}</div>
+                        <div className="font-sans mt-1"><PrFormButton pr={pr} variant="link" /></div>
+                      </td>
                       <td className="px-4 py-3 text-right text-slate-800">{pr.quantity.toLocaleString('en-IN')} {pr.unit}</td>
                       <td className="px-4 py-3 text-slate-600">{pr.requiredDate}</td>
                       <td className="px-4 py-3 text-slate-600">{pr.raisedByName}</td>

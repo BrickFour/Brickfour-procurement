@@ -1,8 +1,11 @@
 import { useState, useMemo, FormEvent } from 'react';
 import { ContractorRecord, ContractorCategory, Project, User, ContractorBill } from '../types';
-import { Search, Filter, Plus, FileText, ArrowUpRight, HelpCircle, ShieldCheck, X, CheckCircle2, Clock, AlertTriangle, Building2, UserCheck, DollarSign, Trash2 } from 'lucide-react';
+import { Search, Filter, Plus, FileText, ArrowUpRight, HelpCircle, ShieldCheck, X, CheckCircle2, Clock, AlertTriangle, Building2, UserCheck, DollarSign, Trash2, ClipboardSignature, ClipboardCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { validateContract, validateContractBill, ContractErrors, BillErrors } from '../lib/contractValidation';
+import { CHECKLIST_ITEMS, checklistMissing } from '../lib/contractorDocs';
+import WorkOrdersDialog from './WorkOrdersDialog';
+import BillChecklistDialog from './BillChecklistDialog';
 
 /** Validation message shown under a contract field */
 function FieldError({ id, message }: { id: string; message?: string }) {
@@ -27,8 +30,13 @@ interface ProcurementContractsProps {
       currentBillingStatus?: ContractorRecord['currentBillingStatus'];
       statusReason?: string;
       newPastBill?: Omit<ContractorBill, 'id'>;
+      newPastBillId?: string;
     }
   ) => void;
+  /** Contractor record returned by the server (work order issued / cancelled) */
+  onReplaceContractor?: (contractor: ContractorRecord) => void;
+  /** Checklist ticks, sign-offs and status of one bill */
+  onUpdateBill?: (contractorId: string, billId: string, patch: Partial<ContractorBill>) => void;
   onOpenRaiseQueryModalForContractor?: (contractorId: string, projectId: string, firmName: string) => void;
   onDeleteContractor?: (contractorId: string) => void;
 }
@@ -60,6 +68,8 @@ export default function ProcurementContracts({
   currentUser,
   onAddContractor,
   onUpdateContractorBilling,
+  onReplaceContractor,
+  onUpdateBill,
   onOpenRaiseQueryModalForContractor,
   onDeleteContractor,
 }: ProcurementContractsProps) {
@@ -68,9 +78,16 @@ export default function ProcurementContracts({
   const [selectedCategory, setSelectedCategory] = useState<ContractorCategory | 'All'>('All');
   const [isAddContractorOpen, setIsAddContractorOpen] = useState(false);
 
-  // Modal states
-  const [activePastBillsContractor, setActivePastBillsContractor] = useState<ContractorRecord | null>(null);
+  // Modal states (the open contractor is always read from the live list, so changes show at once)
+  const [activePastBillsId, setActivePastBillsId] = useState<string | null>(null);
+  const activePastBillsContractor = contractors.find((c) => c.id === activePastBillsId) || null;
+  const setActivePastBillsContractor = (c: ContractorRecord | null) => setActivePastBillsId(c ? c.id : null);
   const [activeActionContractor, setActiveActionContractor] = useState<ContractorRecord | null>(null);
+  const [workOrdersFor, setWorkOrdersFor] = useState<string | null>(null);
+  const workOrdersContractor = contractors.find((c) => c.id === workOrdersFor) || null;
+  const [checklistFor, setChecklistFor] = useState<{ contractorId: string; billId: string } | null>(null);
+  const checklistContractor = checklistFor ? contractors.find((c) => c.id === checklistFor.contractorId) : undefined;
+  const checklistBill = checklistContractor?.pastBills.find((b) => b.id === checklistFor?.billId);
 
   // New Contractor Form state
   const [newFirmName, setNewFirmName] = useState('');
@@ -94,8 +111,11 @@ export default function ProcurementContracts({
   const [newBillNumber, setNewBillNumber] = useState('');
   const [newBillDate, setNewBillDate] = useState(new Date().toISOString().split('T')[0]);
   const [newBillAmount, setNewBillAmount] = useState<number | ''>('');
-  const [newBillStatus, setNewBillStatus] = useState<ContractorBill['status']>('Approved');
+  const [newBillStatus, setNewBillStatus] = useState<ContractorBill['status']>('Paid');
   const [newBillNotes, setNewBillNotes] = useState('');
+  const [newBillWo, setNewBillWo] = useState('');
+  // A new bill goes through the contractor checklist; a historical one (settled before PRAVAH) is only recorded
+  const [newBillHistorical, setNewBillHistorical] = useState(false);
 
   const isAdmin = currentUser?.role === 'admin';
 
@@ -197,6 +217,7 @@ export default function ProcurementContracts({
           date: new Date().toISOString().split('T')[0],
           amount: pastVal,
           status: 'Paid',
+          historical: true,
           notes: 'Mobilization advance & initial phase billing',
         }
       ] : [],
@@ -243,46 +264,40 @@ export default function ProcurementContracts({
   const handleAddPastBillSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!activePastBillsContractor) return;
-    const errors = validateContractBill({ billNumber: newBillNumber, date: newBillDate, amount: newBillAmount === '' ? NaN : Number(newBillAmount), status: newBillStatus });
+    // New bills start under review and go through the contractor checklist
+    const status: ContractorBill['status'] = newBillHistorical ? newBillStatus : 'Pending Review';
+    const errors: BillErrors & { workOrderNo?: string } = validateContractBill({ billNumber: newBillNumber, date: newBillDate, amount: newBillAmount === '' ? NaN : Number(newBillAmount), status });
+    const activeWos = (activePastBillsContractor.workOrders || []).filter((w) => w.status !== 'Cancelled');
+    if (!newBillHistorical && activeWos.length && !newBillWo) errors.workOrderNo = 'Choose the work order this bill is raised against.';
+    if (activePastBillsContractor.pastBills.some((b) => b.billNumber.trim().toLowerCase() === newBillNumber.trim().toLowerCase())) errors.billNumber = 'This bill number is already recorded for this contractor.';
     setBillErrors(errors);
     if (Object.keys(errors).length) return;
 
     const billAmt = Number(newBillAmount);
     const billNo = newBillNumber.trim();
+    const billId = `bill-${Date.now()}`;
 
     onUpdateContractorBilling(activePastBillsContractor.id, {
+      newPastBillId: billId,
       newPastBill: {
         billNumber: billNo,
         date: newBillDate,
         amount: billAmt,
-        status: newBillStatus,
+        status,
         notes: newBillNotes.trim() || undefined,
-      }
+        ...(newBillWo ? { workOrderNo: newBillWo } : {}),
+        ...(newBillHistorical ? { historical: true } : { checklist: { items: {}, extra: [], remark: '' } }),
+      },
     });
 
-    // Update active contractor locally for modal view
-    const updatedContractor = {
-      ...activePastBillsContractor,
-      pastBilling: activePastBillsContractor.pastBilling + billAmt,
-      pastBills: [
-        ...activePastBillsContractor.pastBills,
-        {
-          id: `bill-${Date.now()}`,
-          billNumber: billNo,
-          date: newBillDate,
-          amount: billAmt,
-          status: newBillStatus,
-          notes: newBillNotes.trim() || undefined,
-        }
-      ]
-    };
-    setActivePastBillsContractor(updatedContractor);
-
-    // Reset bill form
+    // Reset bill form; a new bill opens its checklist straight away
     setNewBillNumber('');
     setNewBillAmount('');
     setNewBillNotes('');
+    setNewBillWo('');
+    setNewBillHistorical(false);
     setIsAddBillOpen(false);
+    if (!newBillHistorical) setChecklistFor({ contractorId: activePastBillsContractor.id, billId });
   };
 
   // Format Helper
@@ -423,6 +438,21 @@ export default function ProcurementContracts({
                             Contact: {c.contactPerson} {c.phone ? `(${c.phone})` : ''}
                           </p>
                         )}
+                        <button
+                          id={`btn-work-orders-${c.id}`}
+                          onClick={() => setWorkOrdersFor(c.id)}
+                          className="mt-1 text-xs font-semibold text-[#23408e] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ClipboardSignature size={12} /> Work Orders ({(c.workOrders || []).length})
+                        </button>
+                        {(() => {
+                          const toVerify = c.pastBills.filter((b) => !b.historical && b.checklist && b.status !== 'Paid').length;
+                          return toVerify ? (
+                            <button onClick={() => setActivePastBillsContractor(c)} className="mt-0.5 ml-0 block text-[11px] font-semibold text-amber-700 hover:underline cursor-pointer">
+                              {toVerify} bill{toVerify === 1 ? '' : 's'} to verify
+                            </button>
+                          ) : null;
+                        })()}
                       </td>
 
                       <td className="px-4 py-3">
@@ -857,14 +887,14 @@ export default function ProcurementContracts({
                   }}
                   className="px-3 py-2 bg-[#23408e] hover:bg-[#1b3170] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer flex items-center gap-1.5"
                 >
-                  <Plus size={14} /> Add Historical Invoice Record
+                  <Plus size={14} /> Add Bill
                 </button>
               </div>
 
               {/* Inline Form to Add Past Bill */}
               {isAddBillOpen && (
                 <form noValidate onSubmit={handleAddPastBillSubmit} className="p-4 bg-slate-50 border border-slate-300 rounded-xl space-y-3">
-                  <p className="text-xs font-extrabold text-slate-900">Record New Historic Bill Payment</p>
+                  <p className="text-xs font-extrabold text-slate-900">Record a contractor bill (tax invoice / RA bill)</p>
                   <div className="grid grid-cols-3 gap-3">
                     <div>
                       <label htmlFor="bill-number" className="block text-[11px] font-bold text-slate-600 mb-1">Bill Number *</label>
@@ -908,22 +938,49 @@ export default function ProcurementContracts({
                     </div>
                   </div>
                   <div>
-                    <label htmlFor="bill-status" className="block text-[11px] font-bold text-slate-600 mb-1">Bill Status *</label>
+                    <label htmlFor="bill-wo" className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Work Order No.{!newBillHistorical && (activePastBillsContractor.workOrders || []).some((w) => w.status !== 'Cancelled') ? ' *' : ''}
+                    </label>
                     <select
-                      id="bill-status"
-                      value={newBillStatus}
-                      onChange={(e) => setNewBillStatus(e.target.value as ContractorBill['status'])}
-                      {...invalid(billErrors.status)}
+                      id="bill-wo"
+                      value={newBillWo}
+                      onChange={(e) => setNewBillWo(e.target.value)}
+                      {...invalid((billErrors as any).workOrderNo)}
                       className="w-full bg-white border border-slate-300 text-xs font-medium rounded-xl px-3 py-2"
                     >
-                      {(['Approved', 'Paid', 'Pending Review', 'Disputed'] as const).map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
+                      <option value="">{(activePastBillsContractor.workOrders || []).length ? 'Choose the work order…' : 'No work order issued yet'}</option>
+                      {(activePastBillsContractor.workOrders || []).filter((w) => w.status !== 'Cancelled').map((w) => (
+                        <option key={w.woNumber} value={w.woNumber}>{w.woNumber} — {w.workName}</option>
                       ))}
                     </select>
-                    <FieldError id="err-bill-status" message={billErrors.status} />
+                    <FieldError id="err-bill-wo" message={(billErrors as any).workOrderNo} />
                   </div>
+                  <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input type="checkbox" checked={newBillHistorical} onChange={(e) => setNewBillHistorical(e.target.checked)} className="mt-0.5 w-4 h-4 accent-[#23408e]" />
+                    <span>
+                      <strong>Historical bill</strong> — already settled before PRAVAH (recorded without the contractor checklist).
+                      <span className="block text-slate-500">Leave unticked for a new bill: it starts as Pending Review and is approved after the checklist is signed by Purchase and Accounts.</span>
+                    </span>
+                  </label>
+                  {newBillHistorical && (
+                    <div>
+                      <label htmlFor="bill-status" className="block text-[11px] font-bold text-slate-600 mb-1">Bill Status *</label>
+                      <select
+                        id="bill-status"
+                        value={newBillStatus}
+                        onChange={(e) => setNewBillStatus(e.target.value as ContractorBill['status'])}
+                        {...invalid(billErrors.status)}
+                        className="w-full bg-white border border-slate-300 text-xs font-medium rounded-xl px-3 py-2"
+                      >
+                        {(['Paid', 'Approved', 'Pending Review', 'Disputed'] as const).map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                      <FieldError id="err-bill-status" message={billErrors.status} />
+                    </div>
+                  )}
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">Bill Remarks / Work Description</label>
                     <input
@@ -961,30 +1018,57 @@ export default function ProcurementContracts({
                       <th className="p-3">DATE</th>
                       <th className="p-3 text-right">AMOUNT (RS)</th>
                       <th className="p-3 text-center">STATUS</th>
+                      <th className="p-3">CHECKLIST</th>
                       <th className="p-3">REMARKS</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {activePastBillsContractor.pastBills.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="p-6 text-center text-slate-400">
-                          No historic bills logged yet. Click "Add Historical Invoice Record" to record past payments.
+                        <td colSpan={6} className="p-6 text-center text-slate-400">
+                          No bills recorded yet. Click "Add Bill" to record a contractor bill.
                         </td>
                       </tr>
                     ) : (
-                      activePastBillsContractor.pastBills.map((b) => (
-                        <tr key={b.id} className="hover:bg-slate-50">
-                          <td className="p-3 font-extrabold text-slate-900">{b.billNumber}</td>
-                          <td className="p-3 text-slate-600">{b.date}</td>
-                          <td className="p-3 text-right font-black text-emerald-800">{fmtCurrency(b.amount)}</td>
-                          <td className="p-3 text-center">
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                              {b.status}
-                            </span>
-                          </td>
-                          <td className="p-3 text-slate-500 italic max-w-xs truncate">{b.notes || 'N/A'}</td>
-                        </tr>
-                      ))
+                      activePastBillsContractor.pastBills.map((b) => {
+                        const open = checklistMissing(b.checklist).length;
+                        const done = CHECKLIST_ITEMS.length - CHECKLIST_ITEMS.filter((i) => !b.checklist?.items?.[i.key]).length;
+                        const pill =
+                          b.status === 'Paid' ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                          : b.status === 'Approved' ? 'bg-sky-50 text-sky-800 border-sky-200'
+                          : b.status === 'Disputed' ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200';
+                        return (
+                          <tr key={b.id} className="hover:bg-slate-50 align-top">
+                            <td className="p-3">
+                              <span className="font-extrabold text-slate-900">{b.billNumber}</span>
+                              {b.workOrderNo && <span className="block text-[10px] text-slate-500 whitespace-nowrap">WO {b.workOrderNo}</span>}
+                            </td>
+                            <td className="p-3 text-slate-600 whitespace-nowrap">{b.date}</td>
+                            <td className="p-3 text-right font-black text-emerald-800 whitespace-nowrap">{fmtCurrency(b.amount)}</td>
+                            <td className="p-3 text-center">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${pill}`}>{b.status}</span>
+                            </td>
+                            <td className="p-3">
+                              {b.historical || !b.checklist ? (
+                                <span className="text-[11px] text-slate-400">Historical</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setChecklistFor({ contractorId: activePastBillsContractor.id, billId: b.id })}
+                                  className={`px-2 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                                    b.checklist?.accounts ? 'border-emerald-300 text-emerald-800 bg-emerald-50' : open ? 'border-amber-300 text-amber-800 bg-amber-50' : 'border-[#c9d6f2] text-[#23408e] bg-[#f5f8fd]'
+                                  }`}
+                                >
+                                  <ClipboardCheck size={12} />
+                                  {b.checklist?.accounts ? 'Verified' : b.checklist?.purchase ? 'Accounts to sign' : open ? `${done}/${CHECKLIST_ITEMS.length} checked` : 'Sign-off due'}
+                                </button>
+                              )}
+                            </td>
+                            <td className="p-3 text-slate-500 italic max-w-xs truncate">{b.notes || 'N/A'}</td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1123,6 +1207,27 @@ export default function ProcurementContracts({
           </motion.div>
         )}
       </AnimatePresence>
+
+      {workOrdersContractor && (
+        <WorkOrdersDialog
+          contractor={workOrdersContractor}
+          project={projects.find((p) => p.id === workOrdersContractor.projectId)}
+          currentUser={currentUser}
+          onClose={() => setWorkOrdersFor(null)}
+          onContractorUpdated={(c) => onReplaceContractor?.(c)}
+        />
+      )}
+
+      {checklistContractor && checklistBill && (
+        <BillChecklistDialog
+          key={checklistBill.id}
+          contractor={checklistContractor}
+          bill={checklistBill}
+          currentUser={currentUser}
+          onClose={() => setChecklistFor(null)}
+          onSave={(billId, patch) => onUpdateBill?.(checklistContractor.id, billId, patch)}
+        />
+      )}
     </div>
   );
 }

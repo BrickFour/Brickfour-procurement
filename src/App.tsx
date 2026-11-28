@@ -656,6 +656,7 @@ export default function App() {
       currentBillingStatus?: ContractorRecord['currentBillingStatus'];
       statusReason?: string;
       newPastBill?: Omit<ContractorBill, 'id'>;
+      newPastBillId?: string;
     }
   ) => {
     setContractors((prev) =>
@@ -668,7 +669,7 @@ export default function App() {
         if (updates.newPastBill) {
           const newBill: ContractorBill = {
             ...updates.newPastBill,
-            id: `bill-${Date.now()}`,
+            id: updates.newPastBillId || `bill-${Date.now()}`,
           };
           updatedPastBills = [...updatedPastBills, newBill];
           updatedPastBilling += newBill.amount;
@@ -683,6 +684,18 @@ export default function App() {
           pastBills: updatedPastBills,
         };
       })
+    );
+  };
+
+  // Work order issued / cancelled: the server returns the whole contractor record
+  const handleReplaceContractor = (updated: ContractorRecord) => {
+    setContractors((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
+  };
+
+  // Contractor checklist ticks, sign-offs and bill status
+  const handleUpdateContractorBill = (contractorId: string, billId: string, patch: Partial<ContractorBill>) => {
+    setContractors((prev) =>
+      prev.map((c) => (c.id === contractorId ? { ...c, pastBills: c.pastBills.map((b) => (b.id === billId ? { ...b, ...patch } : b)) } : c))
     );
   };
 
@@ -1945,6 +1958,8 @@ export default function App() {
                   currentUser={currentUser}
                   onAddContractor={handleAddContractor}
                   onUpdateContractorBilling={handleUpdateContractorBilling}
+                  onReplaceContractor={handleReplaceContractor}
+                  onUpdateBill={handleUpdateContractorBill}
                   onOpenRaiseQueryModalForContractor={handleOpenRaiseQueryForContractor}
                   onDeleteContractor={handleDeleteContractor}
                 />

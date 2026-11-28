@@ -7,10 +7,15 @@ import path from 'path';
 export interface PartyBlock {
   name: string;
   lines: string[]; // address lines and other details, rendered one per line
+  /** Structured details used by the PO layout (older saved POs only have `lines`) */
+  gstin?: string;
+  address?: string;
+  contact?: string;
 }
 
 export interface PurchaseOrderLine {
   description: string;
+  hsn?: string;
   qty: number;
   unit: string;
   rate: number;
@@ -18,13 +23,19 @@ export interface PurchaseOrderLine {
   amount: number;
 }
 
+export type PurchaseOrderTerm = string | { text: string; bold?: boolean };
+
 export interface PurchaseOrderData {
   poNumber: string;
   poDate: string; // ISO
   deliveryBy: string; // display date
   quotationRef: string;
   prId: string;
-  company: { name: string; lines: string[] };
+  company: { name: string; lines: string[]; address?: string; gstin?: string; phone?: string; email?: string };
+  /** "PO For" in the header, e.g. "For Marketing Team" / "For Lotus Heights (Tower A)" */
+  poFor?: string;
+  /** Person who authorises the PO (shown at the bottom) */
+  authorizedBy?: { name: string; title: string };
   vendor: PartyBlock;
   shipTo: PartyBlock;
   billTo: PartyBlock;
@@ -39,7 +50,7 @@ export interface PurchaseOrderData {
   grandTotal: number;
   amountInWords: string;
   specialInstructions: string;
-  terms: string[];
+  terms: PurchaseOrderTerm[];
 }
 
 export const GST_STATES: Record<string, string> = {
@@ -110,206 +121,253 @@ export function findLogoPath(): string | undefined {
   return candidates.find((p) => fs.existsSync(p));
 }
 
-/** Renders the purchase order as an A4 PDF */
+/** "15900" -> "15,900"; "15900.5" -> "15,900.50" (Indian grouping, paise only when present) */
+const formatAmount = (n: number) => {
+  const v = round2(Number(n) || 0);
+  return Number.isInteger(v) ? v.toLocaleString('en-IN') : formatINR(v);
+};
+
+const termText = (t: PurchaseOrderTerm) => (typeof t === 'string' ? t : t.text);
+const termBold = (t: PurchaseOrderTerm) => (typeof t === 'string' ? false : Boolean(t.bold));
+
+/** Company details for the header; POs saved before the structured fields existed only have `lines` */
+function companyDetails(po: PurchaseOrderData) {
+  const c = po.company;
+  const lines = c.lines || [];
+  const gstin = c.gstin || lines.join(' ').match(/GSTIN:\s*([0-9A-Z]{15})/i)?.[1] || '';
+  const address = c.address ?? (lines[0] && !/^GSTIN|^PAN/i.test(lines[0]) ? lines[0] : '');
+  const contactLine = lines.find((l) => l !== address && !/GSTIN|PAN/i.test(l)) || '';
+  const phone = c.phone ?? (contactLine.split('|')[0] || '').trim();
+  const email = c.email ?? (contactLine.split('|')[1] || '').trim();
+  return { name: c.name, gstin, address, phone, email };
+}
+
+function vendorDetails(v: PartyBlock) {
+  const lines = v.lines || [];
+  const gstin = v.gstin || lines.join(' ').match(/GSTIN:\s*([0-9A-Z]{15})/i)?.[1] || '';
+  const address = v.address ?? lines.filter((l) => l !== '-' && !/^(GSTIN|Contact|Email):/i.test(l)).join(', ');
+  const contact = v.contact ?? [lines.find((l) => /^Contact:/i.test(l))?.replace(/^Contact:\s*/i, ''), lines.find((l) => /^Email:/i.test(l))?.replace(/^Email:\s*/i, '')].filter(Boolean).join(', ');
+  return { name: v.name, gstin, address, contact };
+}
+
+/**
+ * Renders the purchase order as an A4 PDF in the client's format:
+ * title, company name + GSTN, office address / phone with DATE - P.O.No - PO For, VENDOR and SHIP TO boxes,
+ * item table (Sr. No., Description, HSN Code, Unit, QTY, Rate, Total), SUBTOTAL / GST / TAX / GRAND TOTAL,
+ * numbered terms and conditions, and the authorised-by / accepted-by-supplier signature line.
+ */
 export async function renderPurchaseOrderPdf(po: PurchaseOrderData): Promise<Buffer> {
   const PDFDocument = (await import('pdfkit')).default;
-  const doc = new PDFDocument({ size: 'A4', margin: 40, info: { Title: `Purchase Order ${po.poNumber}`, Author: po.company.name } });
+  const doc = new PDFDocument({ size: 'A4', margin: 36, info: { Title: `Purchase Order ${po.poNumber}`, Author: po.company.name } });
   const chunks: Buffer[] = [];
   doc.on('data', (c: Buffer) => chunks.push(c));
   const done = new Promise<Buffer>((resolve) => doc.on('end', () => resolve(Buffer.concat(chunks))));
 
-  const NAVY = '#23408e';
+  const NAVY = '#2f3f73';
+  const TITLE = '#23408e';
   const INK = '#111827';
-  const MUTED = '#4b5563';
-  const LIGHT = '#e8eef8';
-  const BORDER = '#cbd5e1';
-  const L = 40;
-  const R = 555;
-  const W = R - L;
-
-  // ---- Header: logo + company, PURCHASE ORDER + meta ----
-  const logo = findLogoPath();
-  let x = L;
-  if (logo) {
-    // Fit the logo in a 140 x 52 box using its real proportions, then start the company block after it
-    // (a fixed ratio from an older portrait logo made the company name overlap the Brickfour logo)
-    let lw = 140;
-    let lh = 52;
-    try {
-      const img: any = (doc as any).openImage(logo);
-      const scale = Math.min(140 / img.width, 52 / img.height);
-      lw = img.width * scale;
-      lh = img.height * scale;
-    } catch {
-      // unreadable size: keep the box
-    }
-    doc.image(logo, L, 38, { width: lw, height: lh });
-    x = L + lw + 14;
-  }
-  const companyW = Math.max(150, 322 - x); // stays clear of the PURCHASE ORDER block on the right
-  if (logo) {
-    // The logo already shows the company name: only the address / GST lines go beside it
-    doc.font('Helvetica').fontSize(8).fillColor(MUTED);
-    doc.y = 42;
-    for (const line of po.company.lines) doc.text(line, x, doc.y + 1, { width: companyW });
-  } else {
-    doc.font('Helvetica-Bold').fontSize(14).fillColor(NAVY).text(po.company.name.toUpperCase(), x, 40, { width: companyW });
-    doc.font('Helvetica').fontSize(8).fillColor(MUTED);
-    for (const line of po.company.lines) doc.text(line, x, doc.y + 1, { width: companyW });
-  }
-
-  doc.font('Helvetica-Bold').fontSize(18).fillColor(NAVY).text('PURCHASE ORDER', 330, 38, { width: R - 330, align: 'right' });
-  const meta: [string, string][] = [
-    ['PO Number', po.poNumber],
-    ['PO Date', new Date(po.poDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })],
-    ['Delivery By', po.deliveryBy],
-    ['Quotation Ref.', po.quotationRef],
-    ['PR Ref.', po.prId],
-  ];
-  let my = 64;
-  for (const [k, v] of meta) {
-    doc.font('Helvetica').fontSize(8.5).fillColor(MUTED).text(k, 360, my, { width: 70, lineBreak: false });
-    doc
-      .font(k === 'PO Number' ? 'Helvetica-Bold' : 'Helvetica')
-      .fillColor(INK)
-      .text(v, 425, my, { width: R - 425, align: 'right', lineBreak: false, ellipsis: true, height: 11 });
-    my += 12;
-  }
-  let y = Math.max(my, doc.y) + 8;
-  doc.rect(L, y, W, 2.5).fill(NAVY);
-  y += 12;
-
-  // ---- Vendor / Ship to / Bill to ----
-  const colW = (W - 16) / 3;
-  const blocks: [string, PartyBlock][] = [['VENDOR', po.vendor], ['SHIP TO', po.shipTo], ['BILL TO', po.billTo]];
-  const measure = (b: PartyBlock) => {
-    doc.font('Helvetica-Bold').fontSize(9);
-    let h = 14 + doc.heightOfString(b.name, { width: colW - 16 });
-    doc.font('Helvetica').fontSize(8.5);
-    for (const l of b.lines) h += doc.heightOfString(l, { width: colW - 16 }) + 1;
-    return h + 14;
+  const LINE = '#111827';
+  const L = 36;
+  const R = 559;
+  const IL = L + 14; // inner left / right (the page has a frame like the client's sheet)
+  const IR = R - 14;
+  const IW = IR - IL;
+  const FS = 7.8; // body text size
+  const company = companyDetails(po);
+  const vendor = vendorDetails(po.vendor);
+  const dmy = (iso: string) => {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric' });
   };
-  const boxH = Math.max(...blocks.map(([, b]) => measure(b)));
-  blocks.forEach(([title, b], i) => {
-    const bx = L + i * (colW + 8);
-    doc.rect(bx, y, colW, boxH).fillAndStroke(LIGHT, BORDER);
-    doc.font('Helvetica-Bold').fontSize(8).fillColor(NAVY).text(title, bx + 8, y + 7);
-    doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(b.name, bx + 8, y + 19, { width: colW - 16 });
-    doc.font('Helvetica').fontSize(8.5).fillColor(INK);
-    for (const l of b.lines) doc.text(l, bx + 8, doc.y + 1, { width: colW - 16 });
-  });
-  y += boxH + 10;
 
-  // ---- Terms row ----
-  const terms: [string, string][] = [
-    ['Payment Terms', po.paymentTerms],
-    ['Delivery Terms', po.deliveryTerms],
-    ['Place of Supply', po.placeOfSupply],
-    ['Requested By', po.requestedBy],
-  ];
-  const tw = W / 4;
-  doc.font('Helvetica').fontSize(8.5);
-  const rowH = 14 + Math.max(...terms.map(([, v]) => doc.heightOfString(v, { width: tw - 12 })));
-  terms.forEach(([k, v], i) => {
-    const tx = L + i * tw;
-    doc.rect(tx, y, tw, 16).fillAndStroke('#ffffff', BORDER);
-    doc.font('Helvetica-Bold').fontSize(8).fillColor(NAVY).text(k, tx + 6, y + 5, { width: tw - 12 });
-    doc.rect(tx, y + 16, tw, rowH).stroke(BORDER);
-    doc.font('Helvetica').fontSize(8.5).fillColor(INK).text(v, tx + 6, y + 21, { width: tw - 12 });
-  });
-  y += 16 + rowH + 10;
+  const hline = (y: number, x1 = L, x2 = R, w = 0.6) => doc.moveTo(x1, y).lineTo(x2, y).strokeColor(LINE).lineWidth(w).stroke();
+  const box = (x: number, y: number, w: number, h: number) => doc.rect(x, y, w, h).strokeColor(LINE).lineWidth(0.6).stroke();
+  /** Dark header bar with white text (the client's section headers) */
+  const bar = (x: number, y: number, w: number, label: string, align: 'left' | 'center' = 'left') => {
+    doc.rect(x, y, w, 12).fill(NAVY);
+    doc.font('Helvetica-Bold').fontSize(7).fillColor('#ffffff').text(label, x + 4, y + 3, { width: w - 8, align, lineBreak: false });
+    return y + 12;
+  };
+  /** Bordered text row; `label` is bold, followed by the value. Returns the bottom of the row. */
+  const row = (x: number, y: number, w: number, label: string, value: string, opts: { boldValue?: boolean; minH?: number } = {}) => {
+    doc.fontSize(FS);
+    const text = `${label}${value}`;
+    doc.font(opts.boldValue ? 'Helvetica-Bold' : 'Helvetica');
+    const h = Math.max(opts.minH || 13, doc.heightOfString(text || ' ', { width: w - 8 }) + 6);
+    box(x, y, w, h);
+    doc.fillColor(INK);
+    if (label) doc.font('Helvetica-Bold').text(label, x + 4, y + 3.5, { width: w - 8, continued: Boolean(value) });
+    if (value) doc.font(opts.boldValue ? 'Helvetica-Bold' : 'Helvetica').text(value, label ? undefined : x + 4, label ? undefined : y + 3.5, { width: w - 8 });
+    return y + h;
+  };
 
-  // ---- Items table ----
-  const cols = [
-    { k: '#', w: 22, a: 'center' },
-    { k: 'Description', w: 242, a: 'left' },
-    { k: 'Qty', w: 40, a: 'right' },
-    { k: 'Unit', w: 38, a: 'center' },
-    { k: 'Rate (Rs.)', w: 62, a: 'right' },
-    { k: 'GST', w: 35, a: 'center' },
-    { k: 'Amount (Rs.)', w: W - 22 - 242 - 40 - 38 - 62 - 35, a: 'right' },
-  ] as const;
-  doc.rect(L, y, W, 20).fill(NAVY);
-  let cx = L;
-  for (const c of cols) {
-    doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#ffffff').text(c.k, cx + 4, y + 6, { width: c.w - 8, align: c.a });
-    cx += c.w;
+  // ---- Title, company name and GSTN ----
+  const top = 36;
+  doc.font('Helvetica-Bold').fontSize(16).fillColor(TITLE).text('PURCHASE ORDER', L, top + 6, { width: R - L, align: 'center' });
+  let y = top + 28;
+  hline(y);
+  doc.font('Helvetica-Bold').fontSize(12).fillColor(INK).text(company.name.toUpperCase(), L, y + 5, { width: R - L, align: 'center' });
+  y = doc.y + 1;
+  if (company.gstin) {
+    doc.font('Helvetica-Bold').fontSize(7.5).text(`GSTN : ${company.gstin}`, L, y, { width: R - L, align: 'center' });
+    y = doc.y;
   }
-  y += 20;
+  y += 4;
+  hline(y);
+  y += 14;
+
+  // ---- Office address (left) and DATE / P.O.No / PO For (right) ----
+  const BW = 220;
+  let ly = bar(IL, y, BW, 'Office Address -');
+  ly = row(IL, ly, BW, '', company.address || '-', { minH: 30 });
+  if (company.phone) ly = row(IL, ly, BW, 'Phone: ', company.phone);
+  if (company.email) ly = row(IL, ly, BW, 'Email: ', company.email);
+
+  const MW = 205;
+  const mx = IR - MW;
+  const meta: [string, string][] = [
+    ['DATE', dmy(po.poDate)],
+    ['P.O.No', po.poNumber],
+    ['PO For', po.poFor || po.shipTo?.name || '-'],
+  ];
+  let ry = y;
+  for (const [k, v] of meta) {
+    doc.font('Helvetica').fontSize(FS);
+    const h = Math.max(14, doc.heightOfString(v, { width: MW * 0.55 - 8 }) + 6);
+    box(mx, ry, MW * 0.45, h);
+    box(mx + MW * 0.45, ry, MW * 0.55, h);
+    doc.fillColor(INK).text(k, mx + 4, ry + 4, { width: MW * 0.45 - 8 });
+    doc.font(k === 'P.O.No' ? 'Helvetica-Bold' : 'Helvetica').text(v, mx + MW * 0.45 + 4, ry + 4, { width: MW * 0.55 - 8 });
+    ry += h;
+  }
+  y = Math.max(ly, ry) + 14;
+
+  // ---- VENDOR (left) and SHIP TO (right) ----
+  const PW = 230;
+  let vy = bar(IL, y, PW, 'VENDOR');
+  vy = row(IL, vy, PW, 'Company Name- ', vendor.name, { boldValue: true, minH: 18 });
+  vy = row(IL, vy, PW, 'GSTN: ', vendor.gstin || '-', { boldValue: true });
+  vy = row(IL, vy, PW, 'Address: ', vendor.address || '-');
+  if (vendor.contact) vy = row(IL, vy, PW, 'Contact: ', vendor.contact);
+
+  const sx = IR - PW;
+  let sy = bar(sx, y, PW, 'SHIP TO');
+  const shipLines = (po.shipTo?.lines || []).filter((l) => l && !/^Attn:/i.test(l));
+  sy = row(sx, sy, PW, 'Address - ', [po.shipTo?.name, ...shipLines].filter(Boolean).join(', ') || '-', { minH: 30 });
+  y = Math.max(vy, sy) + 14;
+
+  // ---- Items ----
+  const cols = [
+    { k: 'Sr. No.', w: 34, a: 'center' },
+    { k: 'Description', w: 0, a: 'left' }, // takes the remaining width
+    { k: 'HSN Code', w: 50, a: 'center' },
+    { k: 'Unit', w: 36, a: 'center' },
+    { k: 'QTY', w: 44, a: 'center' },
+    { k: 'Rate', w: 62, a: 'center' },
+    { k: 'Total', w: 76, a: 'right' },
+  ] as { k: string; w: number; a: 'left' | 'center' | 'right' }[];
+  cols[1].w = IW - cols.reduce((s, c) => s + c.w, 0);
+  const colX: number[] = [];
+  cols.reduce((x, c) => (colX.push(x), x + c.w), IL);
+  const vlines = (y1: number, y2: number) => {
+    for (const x of [...colX, IR]) doc.moveTo(x, y1).lineTo(x, y2).strokeColor(LINE).lineWidth(0.6).stroke();
+  };
+
+  doc.rect(IL, y, IW, 14).fill(NAVY);
+  cols.forEach((c, i) => {
+    doc.font('Helvetica-Bold').fontSize(7).fillColor('#ffffff').text(c.k, colX[i] + 3, y + 4, { width: c.w - 6, align: c.a === 'right' ? 'center' : c.a, lineBreak: false });
+  });
+  y += 14;
+  const tableTop = y;
+  const MIN_ROWS = 8;
   po.items.forEach((it, i) => {
     const cells = [
       String(i + 1),
       it.description,
-      it.qty.toLocaleString('en-IN', { maximumFractionDigits: 3 }),
+      it.hsn || '-',
       it.unit,
+      it.qty.toLocaleString('en-IN', { maximumFractionDigits: 3 }),
       formatINR(it.rate),
-      it.gstRate === null ? '-' : `${it.gstRate}%`,
-      formatINR(it.amount),
+      formatAmount(it.amount),
     ];
-    doc.font('Helvetica').fontSize(8.5);
-    const h = Math.max(20, doc.heightOfString(it.description, { width: cols[1].w - 8 }) + 10);
-    if (i % 2) doc.rect(L, y, W, h).fill('#f8fafc');
-    doc.moveTo(L, y + h).lineTo(R, y + h).strokeColor(BORDER).lineWidth(0.5).stroke();
-    let cx2 = L;
+    doc.font('Helvetica').fontSize(FS);
+    const h = Math.max(22, doc.heightOfString(it.description, { width: cols[1].w - 8 }) + 12);
     cells.forEach((v, ci) => {
-      doc.fillColor(INK).text(v, cx2 + 4, y + 5, { width: cols[ci].w - 8, align: cols[ci].a });
-      cx2 += cols[ci].w;
+      const th = doc.heightOfString(v, { width: cols[ci].w - 8 });
+      doc.fillColor(INK).text(v, colX[ci] + 4, y + (h - th) / 2, { width: cols[ci].w - 8, align: cols[ci].a });
     });
     y += h;
+    hline(y, IL, IR);
   });
+  for (let i = po.items.length; i < MIN_ROWS; i++) {
+    y += 12;
+    hline(y, IL, IR);
+  }
+  vlines(tableTop, y);
+
+  // ---- SUBTOTAL / GST / TAX / GRAND TOTAL (under Rate and Total) ----
+  const taxTotal = round2((po.taxes || []).reduce((s, t) => s + t.amount, 0));
+  const rates = [...new Set(po.items.map((i) => i.gstRate).filter((r): r is number => typeof r === 'number' && r > 0))];
+  const igst = (po.taxes || []).some((t) => /IGST/i.test(t.label));
+  const totals: [string, string, boolean][] = [
+    ['SUBTOTAL', formatAmount(po.subTotal), false],
+    [igst ? 'IGST' : 'GST', rates.length ? rates.map((r) => `${r}%`).join(', ') : '-', false],
+    ['TAX', formatAmount(taxTotal), false],
+  ];
+  if (po.roundOff) totals.push(['ROUND OFF', `${po.roundOff > 0 ? '+' : '-'}${formatINR(Math.abs(po.roundOff))}`, false]);
+  totals.push(['GRAND TOTAL', formatAmount(po.grandTotal), true]);
+  const lx = colX[5] - 34; // label cell is a little wider than the Rate column
+  const lw = colX[6] - lx;
+  const vx = colX[6];
+  const vw = IR - vx;
+  for (const [k, v, strong] of totals) {
+    const h = strong ? 15 : 12;
+    box(lx, y, lw, h);
+    box(vx, y, vw, h);
+    doc.font('Helvetica-Bold').fontSize(strong ? 8 : 7).fillColor(INK).text(k, lx + 3, y + (strong ? 4 : 3), { width: lw - 6, align: 'right', lineBreak: false });
+    doc.font('Helvetica-Bold').text(v, vx + 3, y + (strong ? 4 : 3), { width: vw - 6, align: 'right', lineBreak: false });
+    y += h;
+  }
   y += 12;
 
-  // ---- Amount in words / instructions (left) and totals (right) ----
-  const leftW = 290;
-  const totX = L + leftW + 15;
-  const totW = R - totX;
-  const top = y;
-  doc.font('Helvetica-Bold').fontSize(8).fillColor(NAVY).text('AMOUNT IN WORDS', L, y);
-  doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(po.amountInWords, L, doc.y + 2, { width: leftW });
-  if (po.specialInstructions) {
-    doc.font('Helvetica-Bold').fontSize(8).fillColor(NAVY).text('SPECIAL INSTRUCTIONS', L, doc.y + 10);
-    doc.font('Helvetica').fontSize(8.5).fillColor(INK).text(po.specialInstructions, L, doc.y + 2, { width: leftW });
-  }
-  const leftBottom = doc.y;
-
-  const rows: [string, string][] = [['Sub-total', formatINR(po.subTotal)], ...po.taxes.map((t) => [t.label, formatINR(t.amount)] as [string, string])];
-  rows.push(['Round off', `${po.roundOff >= 0 ? '+' : '-'}${formatINR(Math.abs(po.roundOff))}`]);
-  let ty = top;
-  for (const [k, v] of rows) {
-    doc.font('Helvetica').fontSize(8.5).fillColor(INK).text(k, totX + 6, ty + 5, { width: totW / 2 });
-    doc.text(v, totX + totW / 2, ty + 5, { width: totW / 2 - 6, align: 'right' });
-    doc.moveTo(totX, ty + 18).lineTo(R, ty + 18).strokeColor(BORDER).lineWidth(0.5).stroke();
-    ty += 18;
-  }
-  doc.rect(totX, ty + 2, totW, 22).fill(NAVY);
-  doc.font('Helvetica-Bold').fontSize(10).fillColor('#ffffff').text('GRAND TOTAL', totX + 6, ty + 9, { width: totW / 2 });
-  doc.text(`Rs. ${formatINR(po.grandTotal)}`, totX + totW / 2 - 20, ty + 9, { width: totW / 2 + 14, align: 'right' });
-  y = Math.max(leftBottom, ty + 24) + 18;
-
-  // ---- Terms & conditions ----
-  doc.font('Helvetica-Bold').fontSize(8).fillColor(NAVY).text('TERMS & CONDITIONS', L, y);
-  doc.font('Helvetica').fontSize(7.8).fillColor(MUTED);
-  po.terms.forEach((t, i) => doc.text(`${i + 1}. ${t}`, L, doc.y + 2, { width: W }));
-  y = doc.y + 40;
-
-  // ---- Signatures ----
-  if (y > 740) {
+  // ---- Terms and Conditions ----
+  const terms = [...(po.terms || [])];
+  doc.font('Helvetica').fontSize(FS);
+  const termsH = 12 + terms.reduce((s, t) => s + Math.max(12, doc.heightOfString(termText(t), { width: IW - 26 }) + 4), 0);
+  if (y + termsH + 70 > 800) {
     doc.addPage();
-    y = 80;
+    y = 50;
   }
-  const sigW = (W - 30) / 3;
-  const sigs: [string, string][] = [['Prepared By', 'Purchase Executive'], ['Approved By', 'Purchase Manager'], [`For ${po.company.name}`, 'Authorised Signatory']];
-  sigs.forEach(([a, b], i) => {
-    const sx = L + i * (sigW + 15);
-    doc.moveTo(sx, y).lineTo(sx + sigW, y).strokeColor('#6b7280').lineWidth(0.7).stroke();
-    doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(a, sx, y + 6, { width: sigW, align: 'center' });
-    doc.font('Helvetica').fontSize(8).fillColor(MUTED).text(b, sx, doc.y + 1, { width: sigW, align: 'center' });
+  y = bar(IL, y, IW, 'Terms and Conditions');
+  terms.forEach((t, i) => {
+    doc.font(termBold(t) ? 'Helvetica-Bold' : 'Helvetica').fontSize(FS);
+    const h = Math.max(12, doc.heightOfString(termText(t), { width: IW - 26 }) + 4);
+    doc.fillColor(INK).text(String(i + 1), IL + 2, y + 2.5, { width: 14, align: 'right' });
+    doc.text(termText(t), IL + 22, y + 2.5, { width: IW - 26 });
+    y += h;
+    hline(y, IL, IR, 0.4);
   });
 
-  // ---- Footer ----
-  doc.font('Helvetica').fontSize(7.5).fillColor('#9ca3af');
-  doc.text(`This is a computer-generated purchase order.  ${po.poNumber}`, L, 805, { width: W / 2, lineBreak: false });
-  doc.text('Page 1', L + W / 2, 805, { width: W / 2, align: 'right', lineBreak: false });
+  // ---- Signatures ----
+  y += 40;
+  const third = IW / 3;
+  const auth = po.authorizedBy;
+  const sig = (x: number, l1: string, l2: string, align: 'left' | 'center' | 'right') => {
+    doc.font('Times-Roman').fontSize(8.5).fillColor(INK).text(l1, x, y, { width: third, align });
+    doc.text(l2, x, doc.y + 1, { width: third, align });
+  };
+  sig(IL, 'Authorized by', 'Purchase Department', 'left');
+  sig(IL + third, auth?.name || ' ', auth ? auth.title : `For ${company.name}`, 'center');
+  sig(IL + 2 * third, ' ', 'Accepted by Supplier', 'right');
+  const bottom = doc.y + 8;
+
+  // Frame around the page content, like the client's sheet
+  doc.rect(L, top, R - L, bottom - top).strokeColor(LINE).lineWidth(0.8).stroke();
+
+  // The footer sits below the bottom margin: lift the margin so it does not start a new page
+  doc.page.margins.bottom = 0;
+  doc.font('Helvetica').fontSize(6.5).fillColor('#9ca3af');
+  doc.text(`This is a computer-generated purchase order. ${po.poNumber}${po.prId ? ` | Ref. ${po.prId}` : ''}`, L, 815, { width: R - L, align: 'center', lineBreak: false });
 
   doc.end();
   return done;

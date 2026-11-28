@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { NearbySupplier, ProjectRequirement, Vendor, VendorMatch } from '../types';
+import type { NearbySupplier, ProjectRequirement, Vendor, VendorBankDetails, VendorMatch, VendorMsme } from '../types';
 import { Sparkles, MapPin, Plus, Loader2, Phone, Globe, X, Check, Search } from 'lucide-react';
+import { MSME_CATEGORIES, normaliseVendorRegistration, validateVendorRegistration, VendorRegistrationErrors } from '../lib/vendorValidation';
+
+/** Values typed in the "add a new vendor" form */
+type VendorForm = Omit<Partial<Vendor>, 'bank' | 'msme'> & { bank?: Partial<VendorBankDetails>; msme?: Partial<VendorMsme> };
+type FormErrors = VendorRegistrationErrors & { name?: string; email?: string };
 
 const field =
   'w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#23408e]/30 focus:border-[#23408e]';
@@ -45,8 +50,9 @@ export function NearbyVendorSearch({
   const [nearby, setNearby] = useState<NearbySupplier[]>([]);
   const [location, setLocation] = useState('');
   const [note, setNote] = useState<string | null>(null);
-  const [form, setForm] = useState<Partial<Vendor> | null>(null);
+  const [form, setForm] = useState<VendorForm | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<FormErrors>({});
   const autoDone = useRef(false);
 
   const search = async () => {
@@ -85,9 +91,16 @@ export function NearbyVendorSearch({
     if (!form) return;
     const name = (form.name || '').trim();
     const email = (form.email || '').trim().toLowerCase();
-    if (!name) return setFormError('Please enter the vendor name.');
-    if (email && !isEmail(email)) return setFormError('Please enter a valid email address, or leave it empty.');
-    if (vendors.some((v) => v.name.trim().toLowerCase() === name.toLowerCase())) return setFormError('A vendor with this name is already registered.');
+    const errors: FormErrors = { ...validateVendorRegistration(form) };
+    if (!name) errors.name = 'Vendor name is required.';
+    else if (vendors.some((v) => v.name.trim().toLowerCase() === name.toLowerCase())) errors.name = 'A vendor with this name is already registered.';
+    if (email && !isEmail(email)) errors.email = 'Enter a valid email address, or leave it empty.';
+    const reg = normaliseVendorRegistration(form);
+    if (!errors.gstin && vendors.some((v) => (v.gstin || '').toUpperCase() === reg.gstin)) errors.gstin = 'A vendor with this GSTIN is already registered.';
+    setFieldErrors(errors);
+    if (Object.keys(errors).length) {
+      return setFormError(`Please complete the ${Object.keys(errors).length === 1 ? 'highlighted field' : `${Object.keys(errors).length} highlighted fields`}.`);
+    }
     const vendor: Vendor = {
       id: `ven-${Date.now()}`,
       name,
@@ -95,7 +108,10 @@ export function NearbyVendorSearch({
       email,
       phone: (form.phone || '').trim(),
       address: (form.address || '').trim(),
-      gstin: (form.gstin || '').trim().toUpperCase(),
+      gstin: reg.gstin,
+      pan: reg.pan,
+      bank: reg.bank,
+      msme: reg.msme,
       rating: 0,
       suppliedMaterialCodes: need.materialCode && need.materialCode !== '000' ? [need.materialCode] : [],
       suppliedItems: [need.item, need.category].filter((s): s is string => Boolean(s)),
@@ -110,7 +126,31 @@ export function NearbyVendorSearch({
     setNearby((prev) => prev.filter((s) => s.name.trim().toLowerCase() !== name.toLowerCase()));
     setForm(null);
     setFormError(null);
+    setFieldErrors({});
   };
+
+  /** Labelled input; `err` shows the field in red with its message */
+  const input = (id: string, label: string, value: string, onChange: (v: string) => void, opts: { err?: string; required?: boolean; placeholder?: string; span?: boolean; mono?: boolean; maxLength?: number } = {}) => (
+    <div className={opts.span ? 'sm:col-span-2' : ''}>
+      <label htmlFor={id} className="block text-xs font-semibold text-slate-700 mb-0.5">
+        {label}
+        {opts.required && <span className="text-rose-600"> *</span>}
+      </label>
+      <input
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={opts.placeholder}
+        maxLength={opts.maxLength}
+        aria-invalid={opts.err ? true : undefined}
+        aria-describedby={opts.err ? `${id}-err` : undefined}
+        className={`${field} ${opts.mono ? 'font-mono uppercase' : ''} ${opts.err ? 'border-rose-500' : ''}`}
+      />
+      {opts.err && <p id={`${id}-err`} className="mt-0.5 text-[11px] text-rose-700">{opts.err}</p>}
+    </div>
+  );
+  const setBank = (k: keyof VendorBankDetails, v: string) => form && setForm({ ...form, bank: { ...(form.bank || {}), [k]: v } });
+  const setMsme = (patch: Partial<VendorMsme>) => form && setForm({ ...form, msme: { ...(form.msme || {}), ...patch } });
 
   return (
     <div className="space-y-3">
@@ -129,6 +169,7 @@ export function NearbyVendorSearch({
             type="button"
             onClick={() => {
               setFormError(null);
+              setFieldErrors({});
               setForm({});
             }}
             className="px-3 py-2 rounded-lg border border-dashed border-slate-300 text-sm font-semibold text-[#23408e] hover:bg-[#f5f8fd] cursor-pointer inline-flex items-center gap-1.5"
@@ -172,6 +213,7 @@ export function NearbyVendorSearch({
                   type="button"
                   onClick={() => {
                     setFormError(null);
+                    setFieldErrors({});
                     setForm({ name: s.name, address: s.address, phone: s.phone || '', email: s.email || '', website: s.website, source: 'Nearby supplier search (AI)' });
                   }}
                   className="shrink-0 px-2.5 py-1 rounded-md border border-emerald-300 text-emerald-800 hover:bg-emerald-50 text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
@@ -194,13 +236,70 @@ export function NearbyVendorSearch({
             <button type="button" onClick={() => setForm(null)} aria-label="Cancel new vendor" className="text-slate-400 hover:text-slate-700 cursor-pointer"><X size={15} /></button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input aria-label="Vendor name" placeholder="Vendor / firm name *" value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} className={`${field} sm:col-span-2`} />
-            <input aria-label="Vendor email" placeholder="Email (to receive the RFQ)" value={form.email || ''} onChange={(e) => setForm({ ...form, email: e.target.value })} className={field} />
-            <input aria-label="Vendor phone" placeholder="Phone" value={form.phone || ''} onChange={(e) => setForm({ ...form, phone: e.target.value })} className={field} />
-            <input aria-label="Contact person" placeholder="Contact person" value={form.contactPerson || ''} onChange={(e) => setForm({ ...form, contactPerson: e.target.value })} className={field} />
-            <input aria-label="GSTIN" placeholder="GSTIN" value={form.gstin || ''} onChange={(e) => setForm({ ...form, gstin: e.target.value })} className={field} />
-            <input aria-label="Vendor address" placeholder="Address" value={form.address || ''} onChange={(e) => setForm({ ...form, address: e.target.value })} className={`${field} sm:col-span-2`} />
+            {input('nv-name', 'Vendor / firm name', form.name || '', (v) => setForm({ ...form, name: v }), { err: fieldErrors.name, required: true, span: true, maxLength: 120 })}
+            {input('nv-email', 'Email (to receive the RFQ)', form.email || '', (v) => setForm({ ...form, email: v }), { err: fieldErrors.email, maxLength: 120 })}
+            {input('nv-phone', 'Phone', form.phone || '', (v) => setForm({ ...form, phone: v }), { maxLength: 30 })}
+            {input('nv-contact', 'Contact person', form.contactPerson || '', (v) => setForm({ ...form, contactPerson: v }), { maxLength: 80 })}
+            {input('nv-address', 'Address', form.address || '', (v) => setForm({ ...form, address: v }), { maxLength: 200 })}
           </div>
+
+          <p className="pt-1 text-[11px] font-bold uppercase tracking-wide text-[#23408e]">Tax registration</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {input('nv-gstin', 'GSTIN number', form.gstin || '', (v) => setForm({ ...form, gstin: v.toUpperCase() }), { err: fieldErrors.gstin, required: true, mono: true, placeholder: '27AABCS1234A1Z5', maxLength: 15 })}
+            {input('nv-pan', 'PAN card number', form.pan || '', (v) => setForm({ ...form, pan: v.toUpperCase() }), { err: fieldErrors.pan, required: true, mono: true, placeholder: 'AABCS1234A', maxLength: 10 })}
+          </div>
+
+          <p className="pt-1 text-[11px] font-bold uppercase tracking-wide text-[#23408e]">Banking details</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {input('nv-acc-name', 'Account holder name', form.bank?.accountName || '', (v) => setBank('accountName', v), { err: fieldErrors.accountName, required: true, maxLength: 120 })}
+            {input('nv-acc-no', 'Account number', form.bank?.accountNumber || '', (v) => setBank('accountNumber', v.replace(/[^\d]/g, '')), { err: fieldErrors.accountNumber, required: true, mono: true, maxLength: 18 })}
+            {input('nv-ifsc', 'IFSC code', form.bank?.ifsc || '', (v) => setBank('ifsc', v.toUpperCase()), { err: fieldErrors.ifsc, required: true, mono: true, placeholder: 'HDFC0001234', maxLength: 11 })}
+            {input('nv-bank', 'Bank name', form.bank?.bankName || '', (v) => setBank('bankName', v), { err: fieldErrors.bankName, required: true, maxLength: 120 })}
+            {input('nv-branch', 'Branch', form.bank?.branch || '', (v) => setBank('branch', v), { span: true, maxLength: 120 })}
+          </div>
+
+          <p className="pt-1 text-[11px] font-bold uppercase tracking-wide text-[#23408e]">MSME</p>
+          <fieldset aria-describedby={fieldErrors.msme ? 'nv-msme-err' : undefined}>
+            <legend className="block text-xs font-semibold text-slate-700 mb-1">
+              MSME registered?<span className="text-rose-600"> *</span>
+            </legend>
+            <div className="flex gap-2">
+              {[true, false].map((val) => (
+                <label
+                  key={String(val)}
+                  className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg border text-sm cursor-pointer text-center ${
+                    form.msme?.registered === val ? 'bg-[#23408e] border-[#23408e] text-white font-semibold' : `bg-white text-slate-700 ${fieldErrors.msme ? 'border-rose-500' : 'border-slate-300'}`
+                  }`}
+                >
+                  <input type="radio" name="nv-msme" className="sr-only" checked={form.msme?.registered === val} onChange={() => setMsme({ registered: val })} />
+                  {val ? 'Yes, MSME registered' : 'No'}
+                </label>
+              ))}
+            </div>
+            {fieldErrors.msme && <p id="nv-msme-err" className="mt-0.5 text-[11px] text-rose-700">{fieldErrors.msme}</p>}
+          </fieldset>
+          {form.msme?.registered && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {input('nv-udyam', 'Udyam registration number', form.msme?.udyamNumber || '', (v) => setMsme({ udyamNumber: v.toUpperCase() }), { err: fieldErrors.udyamNumber, required: true, mono: true, placeholder: 'UDYAM-MH-26-0012345', maxLength: 19 })}
+              <div>
+                <label htmlFor="nv-msme-cat" className="block text-xs font-semibold text-slate-700 mb-0.5">
+                  MSME category<span className="text-rose-600"> *</span>
+                </label>
+                <select
+                  id="nv-msme-cat"
+                  value={form.msme?.category || ''}
+                  onChange={(e) => setMsme({ category: (e.target.value || undefined) as VendorMsme['category'] })}
+                  aria-invalid={fieldErrors.msmeCategory ? true : undefined}
+                  className={`${field} ${fieldErrors.msmeCategory ? 'border-rose-500' : ''}`}
+                >
+                  <option value="">Choose…</option>
+                  {MSME_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+                {fieldErrors.msmeCategory && <p className="mt-0.5 text-[11px] text-rose-700">{fieldErrors.msmeCategory}</p>}
+              </div>
+            </div>
+          )}
+
           {!form.email && <p className="text-[11px] text-amber-700">Without an email the RFQ cannot be emailed; you can share their quote link yourself.</p>}
           {formError && <p role="alert" className="text-xs text-rose-700">{formError}</p>}
           <button type="button" onClick={saveVendor} className="px-3 py-1.5 rounded-lg bg-[#23408e] hover:bg-[#1b3170] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">

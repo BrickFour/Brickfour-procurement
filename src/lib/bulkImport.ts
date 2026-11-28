@@ -14,6 +14,7 @@
  */
 import type { Material, Project, Vendor, InventoryTransaction, ProjectRequirement, VendorQuotation, BillType } from '../types';
 import { STANDARD_MATERIAL_GROUPS, formatMaterialCode, resolveMaterialCode, resolveMaterialGroup } from './materialCodes.js';
+import { MSME_CATEGORIES, normaliseVendorRegistration, validateVendorRegistration } from './vendorValidation.js';
 
 export const BULK_MAX_ROWS = 2000;
 /** Upload size limit (the live server accepts requests up to ~4.5 MB; base64 adds a third). */
@@ -27,6 +28,8 @@ export interface BulkColumn {
   key: string;
   header: string;
   required?: boolean;
+  /** Must be filled for a new record (older files without the column can still update existing records) */
+  requiredForNew?: boolean;
   aliases: string[];
   note: string;
   width: number;
@@ -74,7 +77,16 @@ export const VENDOR_COLUMNS: BulkColumn[] = [
   ...supplyColumns,
   { key: 'contact', header: 'Contact Person', aliases: ['contact', 'contact person', 'contact name', 'person'], note: 'Optional.', width: 20 },
   { key: 'phone', header: 'Phone', aliases: ['phone', 'mobile', 'phone number', 'mobile number', 'contact number'], note: 'Optional.', width: 18 },
-  { key: 'gstin', header: 'GSTIN', aliases: ['gstin', 'gst no', 'gst number', 'gst'], note: 'Optional. 15-character GSTIN.', width: 18 },
+  { key: 'gstin', header: 'GSTIN *', requiredForNew: true, aliases: ['gstin', 'gstin number', 'gst no', 'gst number', 'gst'], note: 'Required for new vendors. 15-character GSTIN, e.g. 27AABCS1234A1Z5.', width: 18 },
+  { key: 'pan', header: 'PAN *', requiredForNew: true, aliases: ['pan', 'pan no', 'pan number', 'pan card', 'pan card number'], note: 'Required for new vendors. 10-character PAN, e.g. AABCS1234A (must match the GSTIN).', width: 14 },
+  { key: 'accountName', header: 'Bank Account Holder *', requiredForNew: true, aliases: ['bank account holder', 'account holder', 'account holder name', 'account name', 'beneficiary name'], note: 'Required for new vendors. Name on the bank account.', width: 26 },
+  { key: 'accountNumber', header: 'Bank Account Number *', requiredForNew: true, aliases: ['bank account number', 'account number', 'account no', 'bank account no', 'a c no'], note: 'Required for new vendors. 9-18 digits (format the cell as Text so Excel keeps all digits).', width: 22 },
+  { key: 'ifsc', header: 'IFSC *', requiredForNew: true, aliases: ['ifsc', 'ifsc code', 'bank ifsc'], note: 'Required for new vendors. 11 characters, e.g. HDFC0001234.', width: 14 },
+  { key: 'bankName', header: 'Bank Name *', requiredForNew: true, aliases: ['bank name', 'bank'], note: 'Required for new vendors.', width: 20 },
+  { key: 'branch', header: 'Bank Branch', aliases: ['bank branch', 'branch'], note: 'Optional.', width: 18 },
+  { key: 'msme', header: 'MSME Registered *', requiredForNew: true, aliases: ['msme registered', 'msme', 'msme status', 'is msme'], note: 'Required for new vendors: Yes or No.', width: 16 },
+  { key: 'udyamNumber', header: 'Udyam Number', aliases: ['udyam number', 'udyam', 'udyam registration number', 'msme number', 'msme registration number'], note: 'Required when MSME Registered is Yes, e.g. UDYAM-MH-26-0012345.', width: 22 },
+  { key: 'msmeCategory', header: 'MSME Category', aliases: ['msme category', 'msme type', 'enterprise type'], note: 'Required when MSME Registered is Yes: Micro, Small or Medium.', width: 15 },
   { key: 'address', header: 'Address', aliases: ['address', 'city', 'location', 'office address'], note: 'Optional.', width: 26 },
   { key: 'terms', header: 'Payment Terms', aliases: ['payment terms', 'credit period', 'credit', 'terms', 'payment'], note: 'e.g. 15 Days, 30 Days, 45 Days, Advance. Default 30 Days.', width: 16 },
   { key: 'leadDays', header: 'Lead Time (Days)', aliases: ['lead time', 'lead days', 'lead time days', 'delivery days', 'lead'], note: 'Usual delivery time in days. Default 3.', width: 15 },
@@ -129,7 +141,6 @@ const num = (raw: string | undefined): number | null => {
 const clean = (s: string | undefined, max = 200) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 export const nameKey = (s: string) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const round2 = (n: number) => Math.round(n * 100) / 100;
-const GSTIN_RE = /^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]Z[0-9A-Z]$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /* ------------------------------------------------------------------ */
@@ -507,6 +518,50 @@ export function buildVendorImportPlan(
     const rating = num(get('rating'));
     if (Number.isNaN(lead) || (lead ?? 0) < 0) rowErrors.push('Lead Time must be a number of days');
     if (Number.isNaN(rating) || (rating ?? 0) < 0 || (rating ?? 0) > 5) rowErrors.push('Rating must be between 0 and 5');
+
+    // GSTIN, PAN, bank details and MSME: compulsory for a new vendor; for a registered vendor, cells left
+    // empty keep the stored details and only the values given are checked
+    const regVendor = addedByEmail.get(email) || byEmail.get(email) || byName.get(nameKey(name));
+    const prevReg = regVendor ? updatedById.get(regVendor.id) || addedByEmail.get(email) || regVendor : undefined;
+    const msmeRaw = clean(get('msme'), 20).toLowerCase();
+    const msmeYes = /^(y|yes|true|registered|msme)$/.test(msmeRaw);
+    const msmeNo = /^(n|no|false|not registered|non msme|nil|na|n\/a)$/.test(msmeRaw);
+    if (msmeRaw && !msmeYes && !msmeNo) rowErrors.push(`MSME Registered must be Yes or No (found "${clean(get('msme'), 20)}")`);
+    const catRaw = clean(get('msmeCategory'), 20);
+    const category = MSME_CATEGORIES.find((c) => c.toLowerCase() === catRaw.toLowerCase());
+    const given = {
+      gstin: clean(get('gstin'), 20),
+      pan: clean(get('pan'), 20),
+      accountName: clean(get('accountName'), 120),
+      accountNumber: clean(get('accountNumber'), 30).replace(/^'/, ''),
+      ifsc: clean(get('ifsc'), 20),
+      bankName: clean(get('bankName'), 120),
+      branch: clean(get('branch'), 120),
+    };
+    const reg = normaliseVendorRegistration({
+      gstin: given.gstin || prevReg?.gstin,
+      pan: given.pan || prevReg?.pan,
+      bank: {
+        accountName: given.accountName || prevReg?.bank?.accountName,
+        accountNumber: given.accountNumber || prevReg?.bank?.accountNumber,
+        ifsc: given.ifsc || prevReg?.bank?.ifsc,
+        bankName: given.bankName || prevReg?.bank?.bankName,
+        branch: given.branch || prevReg?.bank?.branch,
+      },
+      msme: msmeYes || msmeNo
+        ? { registered: msmeYes, ...(msmeYes ? { udyamNumber: clean(get('udyamNumber'), 30) || prevReg?.msme?.udyamNumber, category: category || prevReg?.msme?.category } : {}) }
+        : prevReg?.msme,
+    });
+    const regErrors = validateVendorRegistration(reg);
+    const givenKeys = new Set<string>([
+      ...Object.entries(given).filter(([, v]) => v).map(([k]) => k),
+      ...(msmeRaw ? ['msme', 'udyamNumber', 'msmeCategory'] : []),
+    ]);
+    // pan errors also cover a PAN that does not match a newly given GSTIN
+    if (given.gstin) givenKeys.add('pan');
+    const shown = Object.entries(regErrors).filter(([k]) => !prevReg || givenKeys.has(k));
+    if (shown.length) rowErrors.push(shown.map(([, m]) => String(m).replace(/\.$/, '')).join('; '));
+
     if (rowErrors.length) {
       plan.errors.push({ rowNumber, message: rowErrors.join('; ') });
       continue;
@@ -517,8 +572,8 @@ export function buildVendorImportPlan(
       plan.warnings.push({ rowNumber, message: `Spelling corrected${corrected.some((c) => c.how === 'ai') ? ' (AI)' : ''}: ${corrected.map((c) => `"${c.item}" -> ${c.label} (#${c.code})`).join(', ')}` });
     }
 
-    const gstin = clean(get('gstin'), 20).toUpperCase();
-    if (gstin && !GSTIN_RE.test(gstin)) plan.warnings.push({ rowNumber, message: `GSTIN "${gstin}" does not look valid - imported as written` });
+    const gstin = reg.gstin;
+    const regComplete = Object.keys(regErrors).length === 0;
     const statusRaw = clean(get('status'), 20);
     const status = VENDOR_STATUSES.find((s) => s.toLowerCase() === statusRaw.toLowerCase()) || 'Approved';
     const termsRaw = clean(get('terms'), 40);
@@ -536,6 +591,10 @@ export function buildVendorImportPlan(
       standardCreditPeriod: terms,
       avgLeadDays: lead === null ? 3 : Math.round(lead),
       status,
+      // Registration details: complete set, or (registered vendor) only what it already had
+      ...(reg.pan ? { pan: reg.pan } : {}),
+      ...(regComplete || reg.bank.accountNumber ? { bank: reg.bank } : {}),
+      ...(reg.msme ? { msme: reg.msme } : {}),
     };
 
     // The same vendor on several rows: merge what they can supply
@@ -622,9 +681,22 @@ export const SAMPLE_MATERIAL_ROWS: (string | number)[][] = [
 export function buildSampleVendorRows(options: SupplyOption[]): string[][] {
   const pick = (want: string) => options.find((o) => o.label === want)?.label || want;
   const groupLabel = (code: string) => options.find((o) => o.code === code && o.label.startsWith('All '))?.label || `#${code}`;
+  // Example registration details (correct format, not real): PAN taken from the GSTIN, or made up when the row has none
+  let n = 0;
   const v = (name: string, email: string, supplies: string[], contact: string, phone: string, gstin: string, address: string, terms: string, lead: number, rating: number, status: string) => {
+    const i = n++;
     const s = [...supplies, ...Array(VENDOR_SUPPLY_COLUMNS).fill('')].slice(0, VENDOR_SUPPLY_COLUMNS);
-    return [name, email, ...s, contact, phone, gstin, address, terms, String(lead), String(rating), status];
+    const letter = (k: number) => String.fromCharCode(65 + (k % 26));
+    const pan = gstin ? gstin.slice(2, 12) : `AAB${letter(i + 2)}${letter(i * 7 + 3)}${String(4101 + i * 37).slice(-4)}${letter(i * 3 + 11)}`;
+    const gst = gstin || `27${pan}1Z${(i % 9) + 1}`;
+    const msme = i % 3 !== 2;
+    return [
+      name, email, ...s, contact, phone,
+      gst, pan,
+      name, `5010${String(23456789 + i * 1013).padStart(8, '0')}`, ['HDFC0001234', 'ICIC0000456', 'SBIN0005678', 'UTIB0000789'][i % 4], ['HDFC Bank', 'ICICI Bank', 'State Bank of India', 'Axis Bank'][i % 4], address,
+      msme ? 'Yes' : 'No', msme ? `UDYAM-MH-26-${String(1234567 + i * 11).padStart(7, '0')}` : '', msme ? ['Micro', 'Small', 'Medium'][i % 3] : '',
+      address, terms, String(lead), String(rating), status,
+    ];
   };
   return [
     v('Shree Ganesh Cement Traders', 'replace-with-real-email-1@example.com', [pick('OPC CEMENT 53 GRADE'), pick('PPC CEMENT'), pick('WHITE CEMENT')], 'Rakesh Jain', '+91 98200 11111', '27AABCS1234A1Z5', 'Bhiwandi, Thane', '30 Days', 2, 4.6, 'Preferred'),

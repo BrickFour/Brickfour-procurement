@@ -121,6 +121,12 @@ export default function OrderQueryModal({
   const [deliveryAddress, setDeliveryAddress] = useState<string>(activeProject?.location || '');
   const [specialInstructions] = useState<string>('Unloading facility and forklift available on site during day shifts.');
 
+  // Purchase Requisition form details (client's PR format)
+  const [usedForWork, setUsedForWork] = useState<string>('');
+  const [meetingPlace, setMeetingPlace] = useState<string>('');
+  const [meetingMembers, setMeetingMembers] = useState<string[]>(['', '', '', '', '', '']);
+  const [prComment, setPrComment] = useState<string>('');
+
   // Shown to vendors on the quotation page / RFQ PDF
   const [receivingHours, setReceivingHours] = useState<string>('08:00-19:00, Mon-Sat');
   const [unloadingConstraints, setUnloadingConstraints] = useState<string>('');
@@ -290,6 +296,10 @@ export default function OrderQueryModal({
       specifications,
       deliveryAddress,
       specialInstructions,
+      ...(usedForWork.trim() ? { usedForWork: usedForWork.trim() } : {}),
+      ...(meetingPlace.trim() ? { meetingPlace: meetingPlace.trim() } : {}),
+      ...(meetingMembers.some((m) => m.trim()) ? { meetingMembers: meetingMembers.map((m) => m.trim()).filter(Boolean) } : {}),
+      ...(prComment.trim() ? { prComment: prComment.trim() } : {}),
       ...(receivingHours.trim() ? { receivingHours: receivingHours.trim() } : {}),
       ...(unloadingConstraints.trim() ? { unloadingConstraints: unloadingConstraints.trim() } : {}),
       ...(quoteDeadline && !Number.isNaN(Date.parse(quoteDeadline)) ? { quoteDeadline: new Date(quoteDeadline).toISOString() } : {}),
@@ -621,6 +631,72 @@ export default function OrderQueryModal({
                   required
                 />
               </div>
+
+              {/* Purchase Requisition (PR) form details: printed on the client's PR format */}
+              <fieldset className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+                <legend className="px-1 text-xs font-bold text-[#23408e] uppercase tracking-wide">Purchase Requisition details</legend>
+                <p className="text-xs text-slate-500 -mt-1">Printed on the PR form. Anything left empty stays blank on the form to fill in by hand.</p>
+                <div>
+                  <label htmlFor="pr-used-for" className="block text-xs font-semibold text-slate-600 mb-1">
+                    Material being used for which work
+                  </label>
+                  <input
+                    id="pr-used-for"
+                    type="text"
+                    value={usedForWork}
+                    onChange={(e) => setUsedForWork(e.target.value)}
+                    maxLength={300}
+                    placeholder="e.g. 3rd floor slab casting, Tower A"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-800 focus:outline-hidden focus:border-[#23408e] focus:ring-2 focus:ring-[#23408e]/20"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pr-meeting-place" className="block text-xs font-semibold text-slate-600 mb-1">
+                    Meeting place
+                  </label>
+                  <input
+                    id="pr-meeting-place"
+                    type="text"
+                    value={meetingPlace}
+                    onChange={(e) => setMeetingPlace(e.target.value)}
+                    maxLength={150}
+                    placeholder="e.g. Site office, Lotus Heights"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-800 focus:outline-hidden focus:border-[#23408e] focus:ring-2 focus:ring-[#23408e]/20"
+                  />
+                </div>
+                <div>
+                  <span id="pr-members-label" className="block text-xs font-semibold text-slate-600 mb-1">
+                    Meeting members involved in PR discussion
+                  </span>
+                  <div role="group" aria-labelledby="pr-members-label" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {meetingMembers.map((m, i) => (
+                      <input
+                        key={i}
+                        type="text"
+                        value={m}
+                        onChange={(e) => setMeetingMembers((prev) => prev.map((x, j) => (j === i ? e.target.value : x)))}
+                        maxLength={60}
+                        aria-label={`Meeting member ${i + 1}`}
+                        placeholder={`${i + 1}) Name`}
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-800 focus:outline-hidden focus:border-[#23408e] focus:ring-2 focus:ring-[#23408e]/20"
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="pr-comment" className="block text-xs font-semibold text-slate-600 mb-1">
+                    Comment (if any)
+                  </label>
+                  <textarea
+                    id="pr-comment"
+                    rows={2}
+                    value={prComment}
+                    onChange={(e) => setPrComment(e.target.value)}
+                    maxLength={700}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-800 focus:outline-hidden focus:border-[#23408e] focus:ring-2 focus:ring-[#23408e]/20 resize-y"
+                  />
+                </div>
+              </fieldset>
 
               {/* Receiving hours, unloading constraints & quotation deadline (shown to vendors) */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

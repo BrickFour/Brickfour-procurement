@@ -175,6 +175,56 @@ export interface ContractorBill {
   invoiceUrl?: string;
   invoiceFileName?: string;
   notes?: string;
+  /** Work order this bill (RA bill / tax invoice) is raised against */
+  workOrderNo?: string;
+  /** Contractor bill checklist (documents received + checks), signed by Purchase and Accounts */
+  checklist?: ContractorBillChecklist;
+  /** Bill recorded from before PRAVAH (already settled): no checklist needed */
+  historical?: boolean;
+}
+
+/** Sign-off of the contractor checklist by a department */
+export interface ChecklistSignOff {
+  by: string;
+  at: string; // ISO
+}
+
+export interface ContractorBillChecklist {
+  /** key -> ticked (keys in CONTRACTOR_CHECKLIST_DOCUMENTS / CONTRACTOR_CHECKLIST_CHECKS) */
+  items: Record<string, boolean>;
+  /** Extra lines written on the blank rows of the checklist */
+  extra?: { label: string; done: boolean }[];
+  remark?: string;
+  purchase?: ChecklistSignOff;
+  accounts?: ChecklistSignOff;
+}
+
+/** Line of a work order (bill of quantities) */
+export interface WorkOrderItem {
+  particular: string;
+  /** Extra description lines shown under the particular (method, make, etc.) */
+  details?: string[];
+  unit: string;
+  qty: number;
+  rate: number;
+}
+
+/** Work order issued to a contractor (the contractor's equivalent of a PO) */
+export interface WorkOrder {
+  woNumber: string; // e.g. "UR/FY26-27/02"
+  woDate: string; // YYYY-MM-DD
+  workName: string;
+  siteLocation: string;
+  /** Detailed scope: one point per line; "1. Heading" lines become headings, "- text" lines bullets */
+  scope: string;
+  items: WorkOrderItem[];
+  /** GST % added on the amount (0 when the contractor is not GST registered / rates include tax) */
+  gstRate: number;
+  paymentTerms: string[];
+  kindAttention: string;
+  status: 'Issued' | 'Cancelled';
+  issuedBy: string;
+  issuedAt: string; // ISO
 }
 
 export type ContractorCategory = 'Civil & Concrete' | 'Electrical Works' | 'Plumbing & Sanitation' | 'Steel & Structural' | 'Interior & Finishing' | 'HVAC & Firefighting' | 'Earthworks' | 'Others' | string;
@@ -195,6 +245,14 @@ export interface ContractorRecord {
   statusReason?: string;
   pastBills: ContractorBill[];
   createdAt: string;
+  /** Statutory details printed on the work order */
+  gstin?: string;
+  pan?: string;
+  tan?: string;
+  msmeNo?: string;
+  altPhone?: string;
+  address?: string;
+  workOrders?: WorkOrder[];
 }
 
 export interface InternalTransferRecord {
@@ -242,6 +300,25 @@ export interface Vendor {
   website?: string;
   /** How the vendor was added, e.g. "Nearby search (AI)" */
   source?: string;
+  /** Compulsory for vendors registered from now on (older vendors may not have them) */
+  pan?: string;
+  bank?: VendorBankDetails;
+  msme?: VendorMsme;
+}
+
+export interface VendorBankDetails {
+  accountName: string;
+  accountNumber: string;
+  ifsc: string;
+  bankName: string;
+  branch?: string;
+}
+
+export interface VendorMsme {
+  registered: boolean;
+  /** Udyam registration number, when registered */
+  udyamNumber?: string;
+  category?: 'Micro' | 'Small' | 'Medium';
 }
 
 /** Existing vendor that the AI thinks can supply an item */
@@ -420,6 +497,11 @@ export interface ProjectRequirement {
   department?: string;
   /** Why the item is needed (department requests) */
   purpose?: string;
+  /** Purchase Requisition form: work the material is used for, PR meeting place / members and a comment */
+  usedForWork?: string;
+  meetingPlace?: string;
+  meetingMembers?: string[];
+  prComment?: string;
 }
 
 /** A delivery received against a PO, with the vendor's invoice (amount calculated from the PO terms) */

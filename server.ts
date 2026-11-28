@@ -14,6 +14,22 @@ import { extractInvoiceFields, normaliseInvoice, INVOICE_KINDS } from './invoice
 import { parseCreditDays } from './src/lib/vendorComparison.js';
 import { STANDARD_MATERIAL_GROUPS } from './src/lib/materialCodes.js';
 import { validateContract, firstError } from './src/lib/contractValidation.js';
+import { validateVendorRegistration, isVendorRegistrationComplete } from './src/lib/vendorValidation.js';
+import { INITIAL_VENDORS, INITIAL_CONTRACTORS } from './src/initialData.js';
+import {
+  billStatusBlocker,
+  validateWorkOrder,
+  workOrderTotals,
+  financialYear,
+  CONTRACTOR_CHECKLIST_DOCUMENTS,
+  CONTRACTOR_CHECKLIST_CHECKS,
+} from './src/lib/contractorDocs.js';
+import { renderWorkOrderPdf, renderChecklistPdf } from './workOrder.js';
+
+/** Starter vendors created with the app (registered before GSTIN / PAN / bank / MSME became compulsory) */
+const STARTER_VENDOR_IDS = new Set(INITIAL_VENDORS.map((v) => v.id));
+/** Starter contracts (their sample bills were recorded before the contractor checklist existed) */
+const STARTER_CONTRACTOR_IDS = new Set(INITIAL_CONTRACTORS.map((c) => c.id));
 import {
   columnsFor,
   BULK_MAX_ROWS,
@@ -34,7 +50,8 @@ import {
   formatINR,
   GST_STATES,
 } from './purchaseOrder.js';
-import type { PurchaseOrderData, PurchaseOrderLine } from './purchaseOrder.js';
+import type { PurchaseOrderData, PurchaseOrderLine, PurchaseOrderTerm } from './purchaseOrder.js';
+import { renderPurchaseRequisitionPdf } from './purchaseRequisition.js';
 import {
   computeVendorPerformance,
   computeSavingsBasis,
@@ -380,8 +397,8 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
         ? await col
             .find(
               { [keyField]: { $in: keys } },
-              // Contracts: the whole stored record is needed to check required fields
-              { projection: collection === 'contractors' ? { _id: 0 } : { [keyField]: 1, _createdAt: 1, ...serverOwned } }
+              // Contracts / vendors: the whole stored record is needed to check required fields
+              { projection: collection === 'contractors' || collection === 'vendors' ? { _id: 0 } : { [keyField]: 1, _createdAt: 1, ...serverOwned } }
             )
             .toArray()
         : [];
@@ -400,6 +417,48 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
             return res.status(400).json({
               success: false,
               error: `Contract "${String(raw.firmName || 'unnamed').slice(0, 80)}" is incomplete: ${firstError(errors as any)}`,
+              fields: errors,
+            });
+          }
+        }
+      }
+
+      // Contractor bills: Approved / Paid only after the contractor checklist is complete and signed by
+      // Purchase and Accounts (bills settled before PRAVAH can be recorded as "historical")
+      if (collection === 'contractors') {
+        for (const raw of cleanUpserts) {
+          if (STARTER_CONTRACTOR_IDS.has(String(raw[keyField])) && !existingByKey.get(raw[keyField])) continue;
+          const prev: any = existingByKey.get(raw[keyField]);
+          for (const bill of Array.isArray(raw.pastBills) ? raw.pastBills : []) {
+            const prevBill = (prev?.pastBills || []).find((x: any) => x.id === bill?.id);
+            if (prevBill && !prevBill.historical && bill.historical) {
+              return res.status(400).json({ success: false, error: `Bill ${String(bill.billNumber).slice(0, 40)} was entered as a new bill and cannot be changed to a historical bill.` });
+            }
+            const statusChanged = !prevBill || prevBill.status !== bill.status;
+            if (!statusChanged) continue;
+            const blocker = billStatusBlocker(bill);
+            if (blocker) {
+              return res.status(400).json({
+                success: false,
+                error: `Bill ${String(bill.billNumber).slice(0, 40)} of "${String(raw.firmName || '').slice(0, 60)}" cannot be marked ${bill.status}: ${blocker}.`,
+              });
+            }
+          }
+        }
+      }
+
+      // Vendors: GSTIN, PAN, bank details and MSME status are compulsory for a newly registered vendor and
+      // cannot be removed later; vendors registered before this rule (and the starter vendors) can still be updated
+      if (collection === 'vendors') {
+        for (const raw of cleanUpserts) {
+          const errors = validateVendorRegistration(raw);
+          if (!Object.keys(errors).length) continue;
+          const prev: any = existingByKey.get(raw[keyField]);
+          const mustBeComplete = prev ? isVendorRegistrationComplete(prev) : !STARTER_VENDOR_IDS.has(String(raw[keyField]));
+          if (mustBeComplete) {
+            return res.status(400).json({
+              success: false,
+              error: `Vendor "${String(raw.name || 'unnamed').slice(0, 80)}" cannot be saved: ${firstError(errors as any)}`,
               fields: errors,
             });
           }
@@ -429,6 +488,16 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
             doc = { ...doc, approval: prev.approval, status: prev.status, selectedVendorId: prev.selectedVendorId };
           }
           if (prev.purchaseOrder && !raw.purchaseOrder) doc = { ...doc, purchaseOrder: prev.purchaseOrder, status: prev.status, selectedVendorId: prev.selectedVendorId };
+        }
+        if (collection === 'contractors') {
+          // Work orders are issued by the server only: a browser copy can neither add, change nor drop them
+          // (it can only cancel one)
+          const prevWos: any[] = Array.isArray(prev?.workOrders) ? prev.workOrders : [];
+          const incoming = new Map<string, any>((Array.isArray(raw.workOrders) ? raw.workOrders : []).map((w: any) => [w?.woNumber, w]));
+          const { workOrders: _ignored, ...rest } = doc;
+          doc = prevWos.length
+            ? { ...rest, workOrders: prevWos.map((w) => (incoming.get(w.woNumber)?.status === 'Cancelled' ? { ...w, status: 'Cancelled' } : w)) }
+            : rest;
         }
         const createdAt = prev ? prev._createdAt : now;
         const replacement = createdAt ? { ...doc, _createdAt: createdAt } : doc;
@@ -1239,6 +1308,9 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
     phone: process.env.COMPANY_PHONE || '',
     email: process.env.COMPANY_EMAIL || '',
     jurisdiction: process.env.COMPANY_JURISDICTION || '',
+    // Person who authorises purchase orders (bottom of the PO), e.g. "Mr. Hemant Gavande" / "Partner"
+    signatoryName: process.env.COMPANY_SIGNATORY_NAME || '',
+    signatoryTitle: process.env.COMPANY_SIGNATORY_TITLE || '',
   };
 
   const poRef = (po: any) => ({
@@ -1264,7 +1336,7 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
     return `PO-${year}-${String(seq).padStart(4, '0')}`;
   }
 
-  function buildPurchaseOrderData(poNumber: string, issuedAt: Date, pr: any, quote: any, vendor: any): PurchaseOrderData {
+  function buildPurchaseOrderData(poNumber: string, issuedAt: Date, pr: any, quote: any, vendor: any, awardedBy?: string): PurchaseOrderData {
     const companyState = stateCodeOf(COMPANY.gstin);
     const vendorGstin = (vendor?.gstin || quote.vendorGstin || '').toUpperCase();
     const vendorState = stateCodeOf(vendorGstin);
@@ -1274,9 +1346,11 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
     const gstRate = Number(quote.gstRate) || 0;
     const materialAmount = round2(rate * qty);
 
+    const hsn = String(pr.hsnCode || quote.hsnCode || '').replace(/\D/g, '').slice(0, 8);
     const items: PurchaseOrderLine[] = [
       {
         description: `${pr.materialName}${pr.specifications ? ` - ${String(pr.specifications).slice(0, 140)}` : ''}`,
+        ...(hsn.length >= 4 ? { hsn } : {}),
         qty,
         unit,
         rate,
@@ -1320,6 +1394,28 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
       quote.remarks && `Vendor remarks: ${quote.remarks}`,
     ].filter(Boolean).join(' ');
 
+    const deliveryDmy = deliveryDate.toLocaleDateString('en-GB', { timeZone: APP_TIMEZONE, day: '2-digit', month: '2-digit', year: 'numeric' });
+    const approver = String(pr.approval?.status === 'Approved' ? pr.approval.decidedBy || '' : awardedBy || '').trim();
+    const sentence = (s: unknown) => {
+      const t = String(s || '').trim();
+      return t ? (/[.!?]$/.test(t) ? t : `${t}.`) : '';
+    };
+    // Terms in the client's PO wording
+    const terms: PurchaseOrderTerm[] = [
+      'Material should be as per Purchase Order and the approved specification / sample.',
+      ...(gstRate > 0 ? [{ text: `${gstRate}% GST will be extra on the basic amount.`, bold: true }] : []),
+      pr.unloadingConstraints ? `Unloading: ${sentence(pr.unloadingConstraints)}` : 'Unloading by our scope at site.',
+      { text: `Material delivery - ${deliveryDmy}`, bold: true },
+      ...(pr.receivingHours ? [`Receiving hours at site: ${sentence(pr.receivingHours)}`] : []),
+      'Please quote this PO number on all invoices, delivery challans and correspondence.',
+      'Please notify us immediately if you are unable to ship as specified.',
+      ...(COMPANY.email ? [`Send all correspondence to : ${COMPANY.email}`] : []),
+      { text: `Payment Terms:- ${quote.paymentTerms || 'As agreed'}`, bold: true },
+      ...(quote.warranty && !/^\s*(none|nil|n\/?a|no|-|not applicable)\s*\.?\s*$/i.test(quote.warranty) ? [`Warranty: ${sentence(quote.warranty)}`] : []),
+      ...(pr.specialInstructions ? [sentence(pr.specialInstructions)] : []),
+      ...(COMPANY.jurisdiction ? [`Disputes are subject to ${COMPANY.jurisdiction} jurisdiction only.`] : []),
+    ];
+
     return {
       poNumber,
       poDate: issuedAt.toISOString(),
@@ -1330,8 +1426,32 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
         return Number.isNaN(d.getTime()) ? 'Vendor quotation' : `Quote dt. ${fmtDate(d)}`;
       })(),
       prId: pr.id,
-      company: { name: COMPANY.name, lines: companyLines },
-      vendor: { name: quote.vendorName, lines: vendorLines.length ? vendorLines : ['-'] },
+      company: {
+        name: COMPANY.name,
+        lines: companyLines,
+        address: COMPANY.address,
+        gstin: COMPANY.gstin,
+        phone: COMPANY.phone,
+        email: COMPANY.email,
+      },
+      poFor: pr.department ? `For ${pr.department} Team` : `For ${pr.projectName || 'Site'}`,
+      ...(COMPANY.signatoryName || approver
+        ? {
+            authorizedBy: {
+              name: COMPANY.signatoryName || approver,
+              title: `${COMPANY.signatoryName ? COMPANY.signatoryTitle || 'Authorised Signatory' : 'Approver'} - ${COMPANY.name}`,
+            },
+          }
+        : {}),
+      vendor: {
+        name: quote.vendorName,
+        lines: vendorLines.length ? vendorLines : ['-'],
+        gstin: vendorGstin,
+        address: String(vendor?.address || quote.vendorAddress || ''),
+        contact: [vendor?.contactPerson || quote.vendorContactPerson, vendor?.phone || quote.vendorPhone, vendor?.email || quote.vendorEmail]
+          .filter(Boolean)
+          .join(', '),
+      },
       shipTo: {
         name: `${COMPANY.name} - ${pr.projectName}`,
         lines: [pr.deliveryAddress, 'Attn: Site Stores In-charge'].filter(Boolean),
@@ -1355,15 +1475,7 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
       grandTotal,
       amountInWords: amountInWords(grandTotal),
       specialInstructions: instructions,
-      terms: [
-        'Material must conform to the specification, quantity and quality stated in this order; non-conforming material will be returned at the vendor\'s cost.',
-        'Tax invoice must be GST-compliant and show our GSTIN and this PO number.',
-        'Delivery after the agreed date may attract a deduction of 0.5% per week, up to 5% of the order value.',
-        'Payment will be released as per the agreed payment terms after receipt and inspection of the material at site.',
-        `Warranty: ${quote.warranty || 'as per manufacturer\'s standard terms'}.`,
-        'Each delivery must be accompanied by a delivery challan and test certificates where applicable.',
-        `Disputes are subject to the jurisdiction of ${COMPANY.jurisdiction ? `courts in ${COMPANY.jurisdiction}` : "the courts where the buyer's registered office is located"} only.`,
-      ],
+      terms,
     };
   }
 
@@ -1406,7 +1518,7 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
 
     const issuedAt = new Date();
     const poNumber = await nextPoNumber(db);
-    const data = buildPurchaseOrderData(poNumber, issuedAt, pr, quote, vendor);
+    const data = buildPurchaseOrderData(poNumber, issuedAt, pr, quote, vendor, awardedBy);
     const deliveryByIso = quote.promisedDeliveryDate || localIso(new Date(issuedAt.getTime() + (Number(quote.deliveryDays) || 0) * 86400000), APP_TIMEZONE);
     const savingsBasis = await computeSavingsBasis(db, pr, quote).catch(() => undefined);
       const pdf = await renderPurchaseOrderPdf(data);
@@ -3032,6 +3144,185 @@ Use "" for anything you could not find.`;
     }
   });
 
+  /* ---------------- Contractor work orders & bill checklist ---------------- */
+
+  const contractorForDoc = async (db: Db, contractorId: string, bodyContractor: any) => {
+    const saved: any = await db.collection('contractors').findOne({ id: contractorId }, { projection: { _id: 0 } });
+    // The browser copy is used when it is the same contractor (it may hold checklist ticks not synced yet)
+    if (bodyContractor && typeof bodyContractor === 'object' && bodyContractor.id === contractorId) {
+      return { ...(saved || {}), ...bodyContractor, workOrders: saved?.workOrders || bodyContractor.workOrders };
+    }
+    return saved;
+  };
+
+  // Issue a work order: the number (e.g. UR/FY26-27/03) is given here so it is never repeated
+  app.post('/api/work-orders/issue', async (req, res) => {
+    try {
+      const b = req.body || {};
+      const contractorId = typeof b.contractorId === 'string' ? b.contractorId.slice(0, 80) : '';
+      const db = await getMongoDb();
+      const user = await findUser(db, b.issuedById);
+      if (user?.role !== 'admin') throw new HttpError(403, 'Only the purchase team (admin) can issue work orders.');
+      const contractors = db.collection('contractors');
+      const contractor: any = await contractors.findOne({ id: contractorId }, { projection: { _id: 0 } });
+      if (!contractor) throw new HttpError(404, 'This contractor is not saved yet. Please wait a moment, refresh and try again.');
+
+      const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+      const w = b.workOrder || {};
+      const details = {
+        gstin: s(b.contractorDetails?.gstin, 15).toUpperCase(),
+        pan: s(b.contractorDetails?.pan, 10).toUpperCase(),
+        tan: s(b.contractorDetails?.tan, 10).toUpperCase(),
+        msmeNo: s(b.contractorDetails?.msmeNo, 30).toUpperCase(),
+        altPhone: s(b.contractorDetails?.altPhone, 30),
+        address: s(b.contractorDetails?.address, 300),
+      };
+      const draft = {
+        woDate: s(w.woDate, 10),
+        workName: s(w.workName, 200),
+        siteLocation: s(w.siteLocation, 200),
+        scope: s(w.scope, 6000),
+        kindAttention: s(w.kindAttention, 100),
+        gstRate: Number(w.gstRate) || 0,
+        items: (Array.isArray(w.items) ? w.items : []).slice(0, 40).map((i: any) => ({
+          particular: s(i?.particular, 200),
+          details: (Array.isArray(i?.details) ? i.details : []).map((x: unknown) => s(x, 200)).filter(Boolean).slice(0, 8),
+          unit: s(i?.unit, 20),
+          qty: Number(i?.qty),
+          rate: Number(i?.rate),
+        })),
+        paymentTerms: (Array.isArray(w.paymentTerms) ? w.paymentTerms : []).map((x: unknown) => s(x, 300)).filter(Boolean).slice(0, 12),
+      };
+      const errors = validateWorkOrder(draft, details);
+      if (Object.keys(errors).length) {
+        return res.status(400).json({ success: false, error: firstError(errors as any), fields: errors });
+      }
+
+      const fy = financialYear(draft.woDate);
+      const counter: any = await db.collection('counters').findOneAndUpdate({ _id: `wo-${fy}` as any }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: 'after' });
+      const seq = counter?.seq ?? counter?.value?.seq ?? 1;
+      const prefix = (process.env.WORK_ORDER_PREFIX || 'WO').trim().replace(/[^A-Za-z0-9-]/g, '').slice(0, 10) || 'WO';
+      const workOrder = {
+        ...draft,
+        woNumber: `${prefix}/${fy}/${String(seq).padStart(2, '0')}`,
+        status: 'Issued',
+        issuedBy: user.name,
+        issuedAt: new Date().toISOString(),
+      };
+      await contractors.updateOne({ id: contractorId }, { $push: { workOrders: workOrder } as any, $set: details });
+      const updated = await contractors.findOne({ id: contractorId }, { projection: { _id: 0, _createdAt: 0 } });
+      console.log(`[Work order] ${workOrder.woNumber} issued to ${contractor.firmName} by ${user.name}`);
+      return res.json({ success: true, workOrder, contractor: updated });
+    } catch (err) {
+      return sendError(res, err, 'Unable to issue the work order.');
+    }
+  });
+
+  app.post('/api/work-orders/pdf', async (req, res) => {
+    try {
+      const b = req.body || {};
+      const db = await getMongoDb();
+      const c: any = await contractorForDoc(db, String(b.contractorId || ''), b.contractor);
+      const wo: any = (c?.workOrders || []).find((x: any) => x.woNumber === b.woNumber);
+      if (!c || !wo) throw new HttpError(404, 'This work order was not found. Please refresh the page.');
+      const pdf = await renderWorkOrderPdf({
+        company: { name: COMPANY.name, address: COMPANY.address, gstin: COMPANY.gstin },
+        wo,
+        contractor: {
+          firmName: String(c.firmName || ''), phone: String(c.phone || ''), altPhone: String(c.altPhone || ''), email: String(c.email || ''),
+          address: String(c.address || ''), gstin: String(c.gstin || ''), pan: String(c.pan || ''), tan: String(c.tan || ''), msmeNo: String(c.msmeNo || ''),
+        },
+        totals: workOrderTotals(wo),
+        signatory: { name: COMPANY.signatoryName || wo.issuedBy || '', title: COMPANY.signatoryName ? COMPANY.signatoryTitle || 'Authorised Signatory' : 'Purchase' },
+      });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="Work-Order-${String(wo.woNumber).replace(/[^\w-]+/g, '_')}.pdf"`);
+      return res.end(pdf);
+    } catch (err) {
+      return sendError(res, err, 'Unable to prepare the work order.');
+    }
+  });
+
+  app.post('/api/contractor-checklist/pdf', async (req, res) => {
+    try {
+      const b = req.body || {};
+      const db = await getMongoDb();
+      const c: any = await contractorForDoc(db, String(b.contractorId || ''), b.contractor);
+      const bill: any = (c?.pastBills || []).find((x: any) => x.id === b.billId);
+      if (!c || !bill) throw new HttpError(404, 'This bill was not found. Please refresh the page.');
+      const items = bill.checklist?.items || {};
+      const extra = (bill.checklist?.extra || []).filter((e: any) => String(e?.label || '').trim());
+      const pdf = await renderChecklistPdf({
+        companyName: COMPANY.name,
+        partyName: String(c.firmName || ''),
+        meta: [
+          `Bill: ${bill.billNumber}`,
+          bill.date && `Date: ${String(bill.date).split('-').reverse().join('/')}`,
+          `Amount: Rs. ${Number(bill.amount || 0).toLocaleString('en-IN')}`,
+          bill.workOrderNo && `WO No: ${bill.workOrderNo}`,
+          c.projectName && `Site: ${c.projectName}`,
+        ].filter(Boolean).join('   |   '),
+        documents: [...CONTRACTOR_CHECKLIST_DOCUMENTS.map((d) => ({ label: d.label, done: Boolean(items[d.key]) })), ...extra.map((e: any) => ({ label: String(e.label).slice(0, 60), done: Boolean(e.done) }))],
+        checks: CONTRACTOR_CHECKLIST_CHECKS.map((d) => ({ label: d.label, done: Boolean(items[d.key]) })),
+        remark: String(bill.checklist?.remark || '').slice(0, 300),
+        purchase: bill.checklist?.purchase,
+        accounts: bill.checklist?.accounts,
+      });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="Checklist-${String(bill.billNumber).replace(/[^\w-]+/g, '_')}.pdf"`);
+      return res.end(pdf);
+    } catch (err) {
+      return sendError(res, err, 'Unable to prepare the checklist.');
+    }
+  });
+
+  // Purchase Requisition form (client's PR format) for a request. The saved request is used; a request
+  // created moments ago that has not synced yet is taken from the body.
+  app.post('/api/requirements/pr-form', async (req, res) => {
+    try {
+      const b = req.body || {};
+      const prId = typeof b.prId === 'string' ? b.prId.slice(0, 80) : '';
+      if (!prId) throw new HttpError(400, 'The request number is missing.');
+      const db = await getMongoDb();
+      const saved: any = await db.collection('project_requirements').findOne({ id: prId }, { projection: { _id: 0 } });
+      const pr: any = saved || (b.pr && typeof b.pr === 'object' && b.pr.id === prId ? b.pr : null);
+      if (!pr) throw new HttpError(404, 'This request was not found. Please refresh the page.');
+
+      const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+      const dmy = (d: Date) => d.toLocaleDateString('en-GB', { timeZone: APP_TIMEZONE, day: '2-digit', month: '2-digit', year: 'numeric' });
+      const raisedAt = [pr.requestApproval?.requestedAt, pr.createdAt].map((v) => Date.parse(String(v || ''))).find((t) => !Number.isNaN(t));
+      const required = /^\d{4}-\d{2}-\d{2}$/.test(String(pr.requiredDate || '')) ? dmy(new Date(`${pr.requiredDate}T12:00:00Z`)) : s(pr.requiredDate, 20);
+      const qty = Number(pr.quantity);
+      const pdf = await renderPurchaseRequisitionPdf({
+        prNo: s(pr.id, 80),
+        prDate: raisedAt ? dmy(new Date(raisedAt)) : '',
+        meetingPlace: s(pr.meetingPlace, 150),
+        meetingMembers: (Array.isArray(pr.meetingMembers) ? pr.meetingMembers : []).slice(0, 6).map((m: unknown) => s(m, 60)),
+        items: [
+          {
+            description: s(pr.materialName, 150) || 'Material',
+            details: s(pr.specifications, 600),
+            qty: `${Number.isFinite(qty) ? qty.toLocaleString('en-IN', { maximumFractionDigits: 3 }) : ''} ${s(pr.unit, 20)}`.trim(),
+            requiredDate: required,
+            usedFor: s(pr.usedForWork, 300) || s(pr.purpose, 300) || (pr.department ? `${s(pr.department, 40)} department` : s(pr.projectName, 150)),
+          },
+        ],
+        comment: s(pr.prComment, 700),
+        footer: [
+          pr.department ? `${s(pr.department, 40)} department` : `Site: ${s(pr.projectName, 120)}`,
+          pr.raisedByName && `Raised by ${s(pr.raisedByName, 80)}`,
+          `${COMPANY.name} - PRAVAH`,
+        ].filter(Boolean).join('  |  '),
+      });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Length', String(pdf.length));
+      res.setHeader('Content-Disposition', `inline; filename="${prId.replace(/[^\w-]+/g, '_')}-Purchase-Requisition.pdf"`);
+      return res.end(pdf);
+    } catch (err) {
+      return sendError(res, err, 'Unable to prepare the PR form.');
+    }
+  });
+
   // View / download a purchase order PDF
   app.get('/api/purchase-orders/:poNumber/pdf', async (req, res) => {
     try {
@@ -4085,6 +4376,10 @@ ${context ? JSON.stringify(context, null, 2) : 'No snapshot data available.'}
       }
       validate('status', `"${VENDOR_STATUSES.join(',')}"`);
       validate('terms', '"Advance,15 Days,30 Days,45 Days,60 Days"');
+      validate('msme', '"Yes,No"', true, 'Choose Yes or No.');
+      validate('msmeCategory', '"Micro,Small,Medium"', true, 'Choose Micro, Small or Medium.');
+      // Keep long account numbers as text (Excel would turn them into 5.01E+13)
+      ws.getColumn('accountNumber').numFmt = '@';
       if (withSample) buildSampleVendorRows(options).forEach((r) => ws.addRow(r));
     }
 
@@ -4092,7 +4387,7 @@ ${context ? JSON.stringify(context, null, 2) : 'No snapshot data available.'}
     const ins = wb.addWorksheet('Instructions');
     ins.columns = [{ header: 'Column', key: 'col', width: 30 }, { header: 'Required', key: 'req', width: 10 }, { header: 'What to enter', key: 'what', width: 110 }];
     styleHeader(ins);
-    cols.forEach((c) => ins.addRow({ col: c.header.replace(' *', ''), req: c.required ? 'Yes' : 'No', what: c.note }));
+    cols.forEach((c) => ins.addRow({ col: c.header.replace(' *', ''), req: c.required ? 'Yes' : c.requiredForNew ? 'New vendors' : 'No', what: c.note }));
     ins.addRow({});
     const rules =
       kind === 'materials'

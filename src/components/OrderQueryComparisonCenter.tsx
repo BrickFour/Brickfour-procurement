@@ -28,6 +28,7 @@ import {
 } from '../lib/vendorComparison';
 import { withVendorQuoteTokens } from '../lib/vendorQuoteLinks';
 import { sendRfqEmails } from '../lib/rfqDispatch';
+import PrFormButton from './PrFormButton';
 import VendorPicker from './VendorPicker';
 import { departmentProjectId, isDepartmentProjectId } from '../lib/rfqDispatch';
 import { DEPARTMENTS } from '../initialData';
@@ -1579,14 +1580,18 @@ function RequestsView({
                   <h3 className="text-base font-bold text-slate-900">{pr.materialName} — {pr.quantity} {pr.unit}</h3>
                 </div>
                 {canDecide ? (
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <PrFormButton pr={pr} />
                     <button onClick={() => onDecide(pr, 'reject')} className="px-3.5 py-2 rounded-lg border border-rose-300 text-rose-700 hover:bg-rose-50 text-sm font-semibold cursor-pointer">Reject</button>
                     <button onClick={() => onDecide(pr, 'approve')} className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                       <CheckCircle2 size={15} /> Approve &amp; Send RFQ
                     </button>
                   </div>
                 ) : (
-                  <Pill className="bg-amber-100 text-amber-900 border-amber-300">Waiting for an admin</Pill>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <PrFormButton pr={pr} />
+                    <Pill className="bg-amber-100 text-amber-900 border-amber-300">Waiting for an admin</Pill>
+                  </div>
                 )}
               </div>
               <div className="px-5 py-3 grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
@@ -1841,14 +1846,18 @@ function ApprovalsView({
                   <h3 className="text-base font-bold text-slate-900">{pr.materialName} — {pr.quantity} {pr.unit}</h3>
                 </div>
                 {canDecide ? (
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <PrFormButton pr={pr} />
                     <button onClick={() => onDecide(pr, 'reject')} className="px-3.5 py-2 rounded-lg border border-rose-300 text-rose-700 hover:bg-rose-50 text-sm font-semibold cursor-pointer">Reject</button>
                     <button onClick={() => onDecide(pr, 'approve')} className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                       <CheckCircle2 size={15} /> Approve &amp; Issue PO
                     </button>
                   </div>
                 ) : (
-                  <Pill className="bg-amber-100 text-amber-900 border-amber-300">Waiting for an admin</Pill>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <PrFormButton pr={pr} />
+                    <Pill className="bg-amber-100 text-amber-900 border-amber-300">Waiting for an admin</Pill>
+                  </div>
                 )}
               </div>
               <div className="px-5 py-4 grid grid-cols-2 md:grid-cols-5 gap-4 text-sm">
@@ -1974,7 +1983,8 @@ function RfqDetail({
             <p className="text-xs text-blue-100 font-medium">{pr.id} • Material code #{pr.materialCode} • {pr.category}</p>
             <h2 className="text-xl font-bold mt-0.5">{pr.materialName}</h2>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <PrFormButton pr={pr} variant="onDark" />
             {benchmark && (
               <div className="text-right bg-white/10 rounded-lg px-3 py-2">
                 <span className="block text-[10px] uppercase tracking-wide text-blue-100">Market benchmark</span>
