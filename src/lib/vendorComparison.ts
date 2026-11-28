@@ -1,5 +1,5 @@
 import type { Vendor, VendorQuotation, MarketPriceBenchmark, ProjectRequirement } from '../types';
-import { vendorSuppliesCode } from './materialCatalog';
+import { vendorSuppliesCode } from './materialCatalog.js';
 
 /**
  * Vendors registered for a material: for its exact code ("CIV-0005"), or for its whole category ("CIV")
