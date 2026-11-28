@@ -77,6 +77,10 @@ export interface Material {
   vendorGstin?: string;
   /** The opening-stock bill of this material was deleted from the GST & URD register */
   baseBillRemoved?: boolean;
+  /** From the client's material master */
+  hsnCode?: string;
+  preferredBrand?: string;
+  specification?: string;
 }
 
 export interface InventoryTransaction {
@@ -300,6 +304,10 @@ export interface Vendor {
   website?: string;
   /** How the vendor was added, e.g. "Nearby search (AI)" */
   source?: string;
+  /** Client's supplier number (Supplier ID), city and remarks from the supplier database */
+  supplierId?: string;
+  city?: string;
+  remarks?: string;
   /** Compulsory for vendors registered from now on (older vendors may not have them) */
   pan?: string;
   bank?: VendorBankDetails;

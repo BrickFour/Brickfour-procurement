@@ -98,7 +98,7 @@ export default function FloatingChatbot({
   const buildApplicationContext = () => {
     // Low stock materials
     const lowStockItems = materials
-      .filter((m) => m.currentStock <= m.minThreshold)
+      .filter((m) => m.minThreshold > 0 && m.currentStock <= m.minThreshold)
       .map((m) => ({
         name: m.name,
         code: m.materialCode || 'N/A',
@@ -302,7 +302,7 @@ export default function FloatingChatbot({
         {
           id: `ai-err-${Date.now()}`,
           role: 'model',
-          text: `📊 **Live Internal Analysis:**\n\n• **Active Projects:** ${projects.length} sites active.\n• **Catalog Size:** ${materials.length} resources tracked.\n• **Stock Health:** ${materials.filter((m) => m.currentStock <= m.minThreshold).length} items are below or near minimum threshold.\n• **Transfers:** ${transfers.length} inter-site transfers registered.\n\n*(Please ensure server connection is steady)*`,
+          text: `📊 **Live Internal Analysis:**\n\n• **Active Projects:** ${projects.length} sites active.\n• **Catalog Size:** ${materials.length} resources tracked.\n• **Stock Health:** ${materials.filter((m) => m.minThreshold > 0 && m.currentStock <= m.minThreshold).length} items are below or near minimum threshold.\n• **Transfers:** ${transfers.length} inter-site transfers registered.\n\n*(Please ensure server connection is steady)*`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);

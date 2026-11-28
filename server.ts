@@ -13,6 +13,7 @@ import {
 import { extractInvoiceFields, normaliseInvoice, INVOICE_KINDS } from './invoiceExtraction.js';
 import { parseCreditDays } from './src/lib/vendorComparison.js';
 import { STANDARD_MATERIAL_GROUPS } from './src/lib/materialCodes.js';
+import { masterMaterial, categoryByCode, vendorSuppliesCode, MATERIAL_CATEGORIES as MASTER_CATEGORIES, buildProjectMaterials } from './src/lib/materialCatalog.js';
 import { validateContract, firstError } from './src/lib/contractValidation.js';
 import { validateVendorRegistration, isVendorRegistrationComplete } from './src/lib/vendorValidation.js';
 import { INITIAL_VENDORS, INITIAL_CONTRACTORS } from './src/initialData.js';
@@ -129,6 +130,13 @@ async function initMongoCollections(db: Db) {
     } catch (e: any) {
       console.warn(`[MongoDB] Could not prepare collection ${name}:`, e?.message || e);
     }
+  }
+  // One material record per id: the catalogue added to a new project by the browser and by the server
+  // at the same moment can never create duplicates
+  try {
+    await db.collection('materials').createIndex({ id: 1, projectId: 1 }, { name: 'material_unique', unique: true });
+  } catch (e: any) {
+    console.warn('[MongoDB] Could not create the unique material index:', e?.message || e);
   }
   // Uploaded vendor quotation documents (binary; not part of the app's synced state)
   try {
@@ -511,6 +519,26 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
 
       if (ops.length > 0) {
         await col.bulkWrite(ops, { ordered: true });
+      }
+
+      // A new project starts with the client's material master in Procurements. Done here as well as in
+      // the browser, so every new project gets it; existing materials (same id) are never overwritten.
+      if (collection === 'projects') {
+        const newProjects = cleanUpserts.filter((p: any) => !existingByKey.get(p[keyField]) && typeof p.id === 'string' && !p.id.startsWith('dept-'));
+        for (const p of newProjects) {
+          const mats = buildProjectMaterials(p.id);
+          await db
+            .collection('materials')
+            .bulkWrite(
+              mats.map((m) => ({ updateOne: { filter: { id: m.id, projectId: m.projectId }, update: { $setOnInsert: { ...m, _createdAt: now } }, upsert: true } })),
+              { ordered: false }
+            )
+            .catch((e: any) => {
+              // Materials the browser saved at the same moment are already there (duplicate key): nothing to do
+              if (e?.code !== 11000 && !(e?.writeErrors || []).every((w: any) => w?.code === 11000)) throw e;
+            });
+          console.log(`[Materials] ${mats.length} catalogue materials added to new project ${p.id} (${String(p.name || '').slice(0, 60)})`);
+        }
       }
       await db
         .collection(META_COLLECTION)
@@ -2092,14 +2120,21 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
         .collection('vendors')
         .find({}, { projection: { _id: 0, id: 1, name: 1, address: 1, suppliedMaterialCodes: 1, suppliedItems: 1, status: 1 } })
         .toArray();
-      const groupName = (code: string) => STANDARD_MATERIAL_GROUPS.find((g) => g.code === code)?.name || `code ${code}`;
+      // Client material codes ("CIV-0005" item, "CIV" category) or the older 3-digit group codes
+      const groupName = (code: string) =>
+        masterMaterial(code)?.name || categoryByCode(code)?.name || STANDARD_MATERIAL_GROUPS.find((g) => g.code === code)?.name || `code ${code}`;
 
-      // 1. Rule-based matches (always available): registered for the material code, or supplies a similar item
+      // 1. Rule-based matches (always available): registered for the material (or its whole category), or supplies a similar item
       const words = `${item} ${category}`.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3);
       const matches = new Map<string, { vendorId: string; confidence: 'high' | 'medium' | 'low'; reason: string }>();
       for (const v of vendors) {
-        if (materialCode && materialCode !== '000' && (v.suppliedMaterialCodes || []).includes(materialCode)) {
-          matches.set(v.id, { vendorId: v.id, confidence: 'high', reason: `Registered supplier for #${materialCode} ${groupName(materialCode)}` });
+        if (materialCode && materialCode !== '000' && vendorSuppliesCode(v.suppliedMaterialCodes, materialCode)) {
+          const exact = (v.suppliedMaterialCodes || []).some((c: string) => String(c).toUpperCase() === materialCode.toUpperCase());
+          matches.set(v.id, {
+            vendorId: v.id,
+            confidence: 'high',
+            reason: exact ? `Registered supplier for #${materialCode} ${groupName(materialCode)}` : `Registered for all ${categoryByCode(materialCode)?.name || groupName(materialCode)}`,
+          });
           continue;
         }
         const items: string[] = (v.suppliedItems || []).map((s: any) => String(s).toLowerCase());
@@ -4333,17 +4368,28 @@ ${context ? JSON.stringify(context, null, 2) : 'No snapshot data available.'}
         error: message,
       });
 
-    // 2. Material codes reference
-    const codes = wb.addWorksheet('Material Codes');
-    codes.columns = [
-      { header: 'Code', key: 'code', width: 8 },
-      { header: 'Group', key: 'name', width: 38 },
-      { header: 'Category', key: 'category', width: 14 },
-      { header: 'Default Unit', key: 'unit', width: 13 },
-      { header: 'Words that map to this code', key: 'keywords', width: 70 },
-    ];
-    STANDARD_MATERIAL_GROUPS.forEach((g) => codes.addRow({ code: g.code, name: g.name, category: g.category, unit: g.defaultUnit, keywords: g.keywords.join(', ') }));
-    styleHeader(codes);
+    // 2. Code reference: the client's main material categories (vendors) or the material groups (materials)
+    if (kind === 'vendors') {
+      const cats = wb.addWorksheet('Material Categories');
+      cats.columns = [
+        { header: 'Material Category (pick in the Vendors sheet)', key: 'name', width: 48 },
+        { header: 'Category Code', key: 'code', width: 14 },
+        { header: 'Materials', key: 'count', width: 11 },
+      ];
+      MASTER_CATEGORIES.forEach((c) => cats.addRow({ name: c.name, code: c.code, count: c.count }));
+      styleHeader(cats);
+    } else {
+      const codes = wb.addWorksheet('Material Codes');
+      codes.columns = [
+        { header: 'Code', key: 'code', width: 8 },
+        { header: 'Group', key: 'name', width: 38 },
+        { header: 'Category', key: 'category', width: 14 },
+        { header: 'Default Unit', key: 'unit', width: 13 },
+        { header: 'Words that map to this code', key: 'keywords', width: 70 },
+      ];
+      STANDARD_MATERIAL_GROUPS.forEach((g) => codes.addRow({ code: g.code, name: g.name, category: g.category, unit: g.defaultUnit, keywords: g.keywords.join(', ') }));
+      styleHeader(codes);
+    }
 
     if (kind === 'materials') {
       validate('code', `"${STANDARD_MATERIAL_GROUPS.map((g) => g.code).join(',')}"`);
@@ -4352,17 +4398,15 @@ ${context ? JSON.stringify(context, null, 2) : 'No snapshot data available.'}
       validate('gstRate', `"${GST_RATE_OPTIONS.join(',')}"`);
       if (withSample) SAMPLE_MATERIAL_ROWS.forEach((r) => ws.addRow(r));
     } else {
-      // Dropdown source: every material name in the app (all sites) + one "All <group>" entry per code.
-      // The sample file also lists the sample materials so it works on a fresh setup.
+      // Dropdown source: the client's material master (one "All <category>" entry per main category and every
+      // material with its code) + materials added by hand on the sites
       const db = await getMongoDb();
       const dbMaterials = await db
         .collection('materials')
         .find({}, { projection: { _id: 0, name: 1, materialCode: 1, category: 1, materialGroup: 1 } })
         .toArray();
-      const sampleMats = withSample
-        ? SAMPLE_MATERIAL_ROWS.map((r) => ({ name: String(r[0]), materialCode: String(r[1]), category: String(r[2]) as any }))
-        : [];
-      const options = buildSupplyOptions([...(dbMaterials as any[]), ...sampleMats]);
+      const options = buildSupplyOptions(dbMaterials as any[]);
+      validate('materialCategory', `'Material Categories'!$A$2:$A$${MASTER_CATEGORIES.length + 1}`, false);
       const listSheet = wb.addWorksheet('Material List');
       listSheet.columns = [
         { header: 'Materials Can Supply (pick these in the Vendors sheet)', key: 'label', width: 60 },
@@ -4400,8 +4444,9 @@ ${context ? JSON.stringify(context, null, 2) : 'No snapshot data available.'}
           ]
         : [
             `Fill the "${mainName}" sheet: one row per vendor (up to ${BULK_MAX_ROWS} rows per file). Keep the header row unchanged.`,
-            '"Materials Can Supply": pick from the dropdown (the "Material List" sheet = your materials + material groups). Use the extra columns for more materials.',
-            'Picking "All <group> (#code)" means the vendor is invited to RFQs for every material in that group.',
+            'The columns follow your Supplier Database: Supplier ID, Supplier / Company Name, Contact Person, Mobile No., Email ID, Material Category, Address, City, GSTIN, Payment Terms, Remarks. PAN, bank details and MSME are also required for every new vendor.',
+            '"Material Category": pick the main category from the dropdown ("Material Categories" sheet). The vendor is then invited to RFQs for every material in that category. Several categories can be typed, separated by commas.',
+            '"Materials Can Supply" (optional): pick specific materials from the "Material List" sheet when the vendor supplies only some items, e.g. "OPC Cement (CIV-0005)".',
             'Typed values are also accepted, separated by commas; spelling mistakes are corrected automatically (and with AI when needed).',
             'Re-uploading is safe: a vendor with the same email is updated, not duplicated. Download a fresh template after uploading new materials.',
             'Save as .xlsx (or .csv). Maximum file size 3 MB.',

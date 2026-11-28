@@ -249,11 +249,11 @@ export function aggregateMaterialsByCode(
       totalCostWeightSum += (mat.currentStock || 0) * (mat.unitCost || 0);
       totalUnitsSum += (mat.currentStock || 0);
 
-      // Alert status
-      if (mat.currentStock <= mat.minThreshold) {
+      // Alert status (only once a minimum level is set: a new catalogue material with stock 0 is not an alert)
+      if (mat.minThreshold > 0 && mat.currentStock <= mat.minThreshold) {
         lowStockCount++;
       }
-      if (mat.currentStock === 0) {
+      if (mat.minThreshold > 0 && mat.currentStock === 0) {
         isCritical = true;
       }
 

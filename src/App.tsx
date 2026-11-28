@@ -39,6 +39,7 @@ const brandLogo = '/brickfour-logo.jpeg';
 import ReportsCenter from './components/ReportsCenter';
 import DepartmentRequests from './components/DepartmentRequests';
 import { departmentProjectId, isDepartmentProjectId } from './lib/rfqDispatch';
+import { buildProjectMaterials } from './lib/materialCatalog';
 import {
   ClipboardList,
   BookOpen,
@@ -989,6 +990,8 @@ export default function App() {
       createdByAdminId: currentUser?.id,
     };
     setProjects(prev => [...prev, project]);
+    // Every new project starts with the client's material master in Procurements (stock 0)
+    setMaterials((prev) => [...prev, ...buildProjectMaterials(id).filter((m) => !prev.some((p) => p.id === m.id))]);
     setSelectedProjectId(id); // Auto select the newly created site
 
     // If site manager credentials provided by admin, store as Site Manager User

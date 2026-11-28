@@ -1,13 +1,11 @@
 import type { Vendor, VendorQuotation, MarketPriceBenchmark, ProjectRequirement } from '../types';
+import { vendorSuppliesCode } from './materialCatalog';
 
 /**
- * Maps approved vendors by Material Code
+ * Vendors registered for a material: for its exact code ("CIV-0005"), or for its whole category ("CIV")
  */
 export function getVendorsForMaterialCode(materialCode: string, vendors: Vendor[]): Vendor[] {
-  const codeFormatted = materialCode.padStart(3, '0');
-  return vendors.filter((v) => 
-    v.suppliedMaterialCodes.some((c) => c.padStart(3, '0') === codeFormatted)
-  );
+  return vendors.filter((v) => vendorSuppliesCode(v.suppliedMaterialCodes, materialCode));
 }
 
 /** Ranking criteria shown to users and vendors */

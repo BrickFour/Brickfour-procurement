@@ -15,12 +15,13 @@
 import type { Material, Project, Vendor, InventoryTransaction, ProjectRequirement, VendorQuotation, BillType } from '../types';
 import { STANDARD_MATERIAL_GROUPS, formatMaterialCode, resolveMaterialCode, resolveMaterialGroup } from './materialCodes.js';
 import { MSME_CATEGORIES, normaliseVendorRegistration, validateVendorRegistration } from './vendorValidation.js';
+import { MATERIAL_CATEGORIES as MASTER_CATEGORIES, MATERIAL_MASTER, masterMaterial, categoryByCode, categoryByName } from './materialCatalog.js';
 
 export const BULK_MAX_ROWS = 2000;
 /** Upload size limit (the live server accepts requests up to ~4.5 MB; base64 adds a third). */
 export const BULK_MAX_FILE_BYTES = 3 * 1024 * 1024;
 /** Number of "Materials Can Supply" dropdown columns in the vendor template */
-export const VENDOR_SUPPLY_COLUMNS = 6;
+export const VENDOR_SUPPLY_COLUMNS = 3;
 
 export type BulkKind = 'materials' | 'vendors';
 
@@ -56,10 +57,9 @@ const supplyColumns: BulkColumn[] = Array.from({ length: VENDOR_SUPPLY_COLUMNS }
   i === 0
     ? {
         key: 'materials',
-        header: 'Materials Can Supply *',
-        required: true,
-        aliases: ['materials can supply', 'can supply', 'materials supplied', 'materials', 'items supplied', 'products', 'supplies', 'material codes', 'material supplied'],
-        note: 'Pick from the dropdown (it lists your materials and material groups from the "Material List" sheet). Use the next columns for more materials, or type several separated by commas.',
+        header: 'Materials Can Supply',
+        aliases: ['materials can supply', 'materials can supply *', 'can supply', 'materials supplied', 'materials', 'items supplied', 'products', 'supplies', 'material codes', 'material supplied'],
+        note: 'Optional: specific materials (pick from the "Material List" sheet, e.g. "OPC Cement (CIV-0005)") when the vendor supplies only some items of a category. Type several separated by commas.',
         width: 36,
       }
     : {
@@ -71,12 +71,27 @@ const supplyColumns: BulkColumn[] = Array.from({ length: VENDOR_SUPPLY_COLUMNS }
       }
 );
 
+/**
+ * Vendor template in the client's "Supplier Database" layout (Supplier ID, Supplier / Company Name, Contact Person,
+ * Mobile No., Email ID, Material Category, Address, City, GSTIN, Payment Terms, Remarks) plus the details PRAVAH needs
+ * for every new vendor (PAN, bank details, MSME). Older templates (Vendor Name, Email, Phone, ...) are still read.
+ */
 export const VENDOR_COLUMNS: BulkColumn[] = [
-  { key: 'name', header: 'Vendor Name *', required: true, aliases: ['vendor', 'vendor name', 'supplier', 'supplier name', 'company', 'company name', 'firm', 'firm name', 'name'], note: 'Company / firm name.', width: 30 },
-  { key: 'email', header: 'Email *', required: true, aliases: ['email', 'email id', 'e mail', 'mail', 'email address'], note: 'RFQ emails and quote links are sent here. The same email updates the existing vendor.', width: 30 },
-  ...supplyColumns,
+  { key: 'supplierId', header: 'Supplier ID', aliases: ['supplier id', 'vendor id', 'supplier code', 'vendor code'], note: 'Optional: your own supplier number, e.g. SUP-001.', width: 12 },
+  { key: 'name', header: 'Supplier / Company Name *', required: true, aliases: ['supplier company name', 'vendor', 'vendor name', 'supplier', 'supplier name', 'company', 'company name', 'firm', 'firm name', 'name'], note: 'Company / firm name.', width: 32 },
   { key: 'contact', header: 'Contact Person', aliases: ['contact', 'contact person', 'contact name', 'person'], note: 'Optional.', width: 20 },
-  { key: 'phone', header: 'Phone', aliases: ['phone', 'mobile', 'phone number', 'mobile number', 'contact number'], note: 'Optional.', width: 18 },
+  { key: 'phone', header: 'Mobile No.', aliases: ['mobile no', 'phone', 'mobile', 'phone number', 'mobile number', 'contact number', 'contact no'], note: 'Optional.', width: 16 },
+  { key: 'email', header: 'Email ID *', required: true, aliases: ['email id', 'email', 'e mail', 'mail', 'email address'], note: 'RFQ emails and quote links are sent here. The same email updates the existing vendor.', width: 30 },
+  {
+    key: 'materialCategory',
+    header: 'Material Category *',
+    aliases: ['material category', 'material categories', 'category', 'categories', 'main category'],
+    note: 'Main material category the vendor supplies (dropdown), e.g. "Civil Construction Materials". Several can be typed separated by commas. Needed unless specific materials are given under Materials Can Supply.',
+    width: 34,
+  },
+  ...supplyColumns,
+  { key: 'address', header: 'Address', aliases: ['address', 'location', 'office address', 'registered address'], note: 'Optional.', width: 30 },
+  { key: 'city', header: 'City', aliases: ['city', 'town'], note: 'Optional.', width: 14 },
   { key: 'gstin', header: 'GSTIN *', requiredForNew: true, aliases: ['gstin', 'gstin number', 'gst no', 'gst number', 'gst'], note: 'Required for new vendors. 15-character GSTIN, e.g. 27AABCS1234A1Z5.', width: 18 },
   { key: 'pan', header: 'PAN *', requiredForNew: true, aliases: ['pan', 'pan no', 'pan number', 'pan card', 'pan card number'], note: 'Required for new vendors. 10-character PAN, e.g. AABCS1234A (must match the GSTIN).', width: 14 },
   { key: 'accountName', header: 'Bank Account Holder *', requiredForNew: true, aliases: ['bank account holder', 'account holder', 'account holder name', 'account name', 'beneficiary name'], note: 'Required for new vendors. Name on the bank account.', width: 26 },
@@ -87,8 +102,8 @@ export const VENDOR_COLUMNS: BulkColumn[] = [
   { key: 'msme', header: 'MSME Registered *', requiredForNew: true, aliases: ['msme registered', 'msme', 'msme status', 'is msme'], note: 'Required for new vendors: Yes or No.', width: 16 },
   { key: 'udyamNumber', header: 'Udyam Number', aliases: ['udyam number', 'udyam', 'udyam registration number', 'msme number', 'msme registration number'], note: 'Required when MSME Registered is Yes, e.g. UDYAM-MH-26-0012345.', width: 22 },
   { key: 'msmeCategory', header: 'MSME Category', aliases: ['msme category', 'msme type', 'enterprise type'], note: 'Required when MSME Registered is Yes: Micro, Small or Medium.', width: 15 },
-  { key: 'address', header: 'Address', aliases: ['address', 'city', 'location', 'office address'], note: 'Optional.', width: 26 },
   { key: 'terms', header: 'Payment Terms', aliases: ['payment terms', 'credit period', 'credit', 'terms', 'payment'], note: 'e.g. 15 Days, 30 Days, 45 Days, Advance. Default 30 Days.', width: 16 },
+  { key: 'remarks', header: 'Remarks', aliases: ['remarks', 'remark', 'notes', 'comments'], note: 'Optional.', width: 24 },
   { key: 'leadDays', header: 'Lead Time (Days)', aliases: ['lead time', 'lead days', 'lead time days', 'delivery days', 'lead'], note: 'Usual delivery time in days. Default 3.', width: 15 },
   { key: 'rating', header: 'Rating (0-5)', aliases: ['rating', 'score', 'vendor rating'], note: 'Default 4.0.', width: 12 },
   { key: 'status', header: 'Status', aliases: ['status', 'vendor status', 'approval status'], note: `One of: ${VENDOR_STATUSES.join(', ')}. Default Approved.`, width: 14 },
@@ -346,26 +361,58 @@ export interface SupplyOption {
   code: string;
 }
 
-/** "All Cement & Binding Materials (#001)" */
-export const groupOptionLabel = (code: string, name: string) => `All ${name} (#${code})`;
+/** "All Civil Construction Materials (CIV)"; older 3-digit groups: "All Cement & Binding Materials (#001)" */
+export const groupOptionLabel = (code: string, name: string) => (/^\d+$/.test(code) ? `All ${name} (#${code})` : `All ${name} (${code})`);
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Dropdown entries for "Materials Can Supply": every distinct material name in the catalogue (all sites)
- * plus one "All <group>" entry per material code. Each maps to a material code.
+ * Reads the "Material Category" cell: category names ("Civil Construction Materials"), codes ("CIV") or the
+ * dropdown labels ("All Civil Construction Materials (CIV)"), several separated by commas.
+ * Full names are found first because one category name contains a comma.
+ */
+export function matchMaterialCategories(text: string): { codes: string[]; unmatched: string[] } {
+  const codes = new Set<string>();
+  let rest = String(text || '');
+  for (const c of [...MASTER_CATEGORIES].sort((a, b) => b.name.length - a.name.length)) {
+    const re = new RegExp(escapeRe(c.name), 'i');
+    if (re.test(rest)) {
+      codes.add(c.code);
+      rest = rest.replace(re, ' ');
+    }
+  }
+  const unmatched: string[] = [];
+  for (const piece of rest.split(/[,;|\n]+/).map((s) => s.trim()).filter(Boolean)) {
+    const n = nameKey(piece).replace(/^all\b\s*/, '').trim();
+    if (!n || /^(and|&)$/.test(n)) continue;
+    const code = [...piece.matchAll(/\b([A-Za-z]{3})\b/g)].map((m) => m[1].toUpperCase()).find((c) => MASTER_CATEGORIES.some((x) => x.code === c));
+    if (code) { codes.add(code); continue; }
+    // Short forms, e.g. "Civil", "Plumbing", "HVAC", "Lift", "Kitchen"
+    const hit =
+      MASTER_CATEGORIES.find((c) => n.length >= 4 && nameKey(c.name).includes(n)) ||
+      MASTER_CATEGORIES.find((c) => nameKey(c.name).split(/[^a-z]+/).some((w) => w.length >= 4 && n.split(/\s+/).includes(w)));
+    if (hit) codes.add(hit.code);
+    else unmatched.push(piece);
+  }
+  return { codes: [...codes].sort(), unmatched };
+}
+
+/**
+ * Dropdown entries for "Materials Can Supply": one "All <category>" entry per main category, every material of the
+ * client's material master ("OPC Cement (CIV-0005)"), and any other material added by hand on a site.
  */
 export function buildSupplyOptions(materials: Pick<Material, 'name' | 'materialCode' | 'category' | 'materialGroup'>[]): SupplyOption[] {
-  const byName = new Map<string, SupplyOption>();
-  const codes = new Map<string, string>();
+  const groups = MASTER_CATEGORIES.map((c) => ({ label: groupOptionLabel(c.code, c.name), code: c.code }));
+  const items = MATERIAL_MASTER.map((m) => ({ label: `${m.name} (${m.code})`, code: m.code }));
+  const known = new Set(MATERIAL_MASTER.map((m) => m.code));
+  const extra = new Map<string, SupplyOption>();
   for (const m of materials) {
     const code = resolveMaterialCode(m);
-    const label = clean(m.name, 120);
-    if (label && !byName.has(nameKey(label))) byName.set(nameKey(label), { label, code });
-    if (!codes.has(code)) codes.set(code, resolveMaterialGroup(code, m));
+    if (known.has(code)) continue;
+    const label = `${clean(m.name, 110)} (${/^\d+$/.test(code) ? `#${code}` : code})`;
+    if (!extra.has(nameKey(label))) extra.set(nameKey(label), { label, code });
   }
-  STANDARD_MATERIAL_GROUPS.forEach((g) => !codes.has(g.code) && codes.set(g.code, g.name));
-  const groups = [...codes.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([code, name]) => ({ label: groupOptionLabel(code, name), code }));
-  const names = [...byName.values()].sort((a, b) => a.label.localeCompare(b.label));
-  return [...groups, ...names];
+  return [...groups, ...items, ...[...extra.values()].sort((a, b) => a.label.localeCompare(b.label))];
 }
 
 /* ------------------------------------------------------------------ */
@@ -404,36 +451,54 @@ export function matchSuppliedMaterials(text: string, materials: Material[], aiMa
   const codes = new Set<string>();
   const matched: { item: string; code: string; label: string; how: 'list' | 'exact' | 'fuzzy' | 'ai' }[] = [];
   const unmatched: string[] = [];
-  const catalogue = materials.map((m) => ({ n: nameKey(m.name), code: resolveMaterialCode(m), group: m.materialGroup || '' }));
-  const groupWords = STANDARD_MATERIAL_GROUPS.flatMap((g) => [...g.keywords, ...nameKey(g.name).split(/\s|&/).filter((w) => w.length >= 5)].map((k) => ({ k: nameKey(k), code: g.code })));
+  // The client's material master first, then materials added by hand on the sites
+  const catalogue = [
+    ...MATERIAL_MASTER.map((m) => ({ n: nameKey(m.name), code: m.code, group: m.subCategory || m.category })),
+    ...materials.map((m) => ({ n: nameKey(m.name), code: resolveMaterialCode(m), group: m.materialGroup || '' })),
+  ];
 
   for (const item of items) {
     const n = nameKey(item);
     let code: string | undefined;
     let how: 'list' | 'exact' | 'fuzzy' | 'ai' = 'exact';
-    const tagged = item.match(/\(#\s*(\d{1,3})\)\s*$/) || item.match(/^#\s*(\d{1,3})\b/);
-    if (tagged) { code = formatMaterialCode(tagged[1]); how = 'list'; }
+    // Dropdown labels / codes: "OPC Cement (CIV-0005)", "All Civil ... (CIV)", "CIV-0005", "(#001)", "001"
+    const tagged =
+      item.match(/\(\s*#?\s*([A-Za-z]{3}(?:-\d{4})?)\s*\)\s*$/) || item.match(/^([A-Za-z]{3}-\d{4})$/) || item.match(/\(#\s*(\d{1,3})\)\s*$/) || item.match(/^#\s*(\d{1,3})\b/);
+    if (tagged) {
+      const t = tagged[1].toUpperCase();
+      if (/^\d+$/.test(t)) code = formatMaterialCode(t);
+      else if (masterMaterial(t) || MASTER_CATEGORIES.some((c) => c.code === t)) code = t;
+      if (code) how = 'list';
+    }
     if (!code && /^\d{1,3}$/.test(item)) code = formatMaterialCode(item);
+    if (!code) code = categoryByName(item.replace(/^all\s+/i, ''))?.code;
     if (!code) code = catalogue.find((c) => c.n === n)?.code;
-    if (!code) code = STANDARD_MATERIAL_GROUPS.find((g) => nameKey(g.name) === n)?.code;
-    if (!code) code = STANDARD_MATERIAL_GROUPS.find((g) => g.keywords.some((k) => (` ${n} `).includes(` ${k} `) || n === k))?.code;
     if (!code) code = catalogue.find((c) => c.n.includes(n) && n.length >= 4)?.code || catalogue.find((c) => n.includes(c.n) && c.n.length >= 4)?.code;
-    if (!code) code = STANDARD_MATERIAL_GROUPS.find((g) => g.keywords.some((k) => k.length >= 4 && n.includes(k)))?.code;
     if (!code) {
-      // Spelling mistakes: compare each typed word with group keywords and catalogue names
+      // Spelling mistakes: compare each typed word with the material names (client's material master first)
+      // and prefer the closest name ("Cemnt" -> "Cement", not "PCC (Plain Cement Concrete)")
       const words = n.split(/\s+/).filter((w) => w.length >= 4);
-      outer: for (const w of words) {
+      let best: { code: string; size: number } | undefined;
+      for (const w of words) {
         const tol = allowedTypos(w.length);
         if (!tol) continue;
-        for (const g of groupWords) if (g.k.length >= 4 && editDistance(w, g.k, tol) <= tol) { code = g.code; break outer; }
-        for (const c of catalogue) for (const cw of c.n.split(/\s+/)) if (cw.length >= 4 && editDistance(w, cw, tol) <= tol) { code = c.code; break outer; }
+        for (const c of catalogue) {
+          const cws = c.n.split(/[^a-z0-9]+/).filter(Boolean);
+          if (cws.some((cw) => cw.length >= 4 && editDistance(w, cw, tol) <= tol) && (!best || cws.length < best.size)) best = { code: c.code, size: cws.length };
+        }
+        if (best) break;
       }
-      if (code) how = 'fuzzy';
+      if (best) { code = best.code; how = 'fuzzy'; }
     }
     if (!code && aiMatches[n]) { code = formatMaterialCode(aiMatches[n]); how = 'ai'; }
     if (code) {
       codes.add(code);
-      const label = STANDARD_MATERIAL_GROUPS.find((g) => g.code === code)?.name || catalogue.find((c) => c.code === code)?.group || `Code ${code}`;
+      const label =
+        masterMaterial(code)?.name ||
+        categoryByCode(code)?.name ||
+        STANDARD_MATERIAL_GROUPS.find((g) => g.code === code)?.name ||
+        catalogue.find((c) => c.code === code)?.group ||
+        `Code ${code}`;
       matched.push({ item, code, label, how });
     } else {
       unmatched.push(item);
@@ -504,16 +569,20 @@ export function buildVendorImportPlan(
     const name = clean(get('name'), 120);
     const email = clean(get('email'), 120).toLowerCase();
     const materialsText = supplyText(get);
-    if (!name && !email && !materialsText && Object.values(values).every((v) => !String(v || '').trim())) continue;
+    const categoryText = clean(get('materialCategory'), 500);
+    if (!name && !email && !materialsText && !categoryText && Object.values(values).every((v) => !String(v || '').trim())) continue;
     plan.totalRows++;
 
     const rowErrors: string[] = [];
-    if (!name) rowErrors.push('Vendor Name is empty');
-    if (!email) rowErrors.push('Email is empty');
+    if (!name) rowErrors.push('Supplier / Company Name is empty');
+    if (!email) rowErrors.push('Email ID is empty');
     else if (!EMAIL_RE.test(email)) rowErrors.push(`Email "${email}" is not valid`);
+    // What the vendor supplies: whole categories ("Civil Construction Materials" -> CIV) and / or specific materials
+    const cats = matchMaterialCategories(categoryText);
+    if (cats.unmatched.length) rowErrors.push(`Material Category "${cats.unmatched.join(', ')}" is not one of the categories (pick from the dropdown)`);
     const supplied = matchSuppliedMaterials(materialsText, ctx.materials, ctx.aiMatches);
-    if (!materialsText) rowErrors.push('Materials Can Supply is empty');
-    else if (!supplied.codes.length) rowErrors.push(`"${materialsText}" could not be matched to any material - pick from the dropdown`);
+    if (!categoryText && !materialsText) rowErrors.push('Material Category is empty');
+    else if (materialsText && !supplied.codes.length && !cats.codes.length) rowErrors.push(`"${materialsText}" could not be matched to any material - pick from the dropdown`);
     const lead = num(get('leadDays'));
     const rating = num(get('rating'));
     if (Number.isNaN(lead) || (lead ?? 0) < 0) rowErrors.push('Lead Time must be a number of days');
@@ -579,15 +648,23 @@ export function buildVendorImportPlan(
     const termsRaw = clean(get('terms'), 40);
     const terms = termsRaw ? (/^\d+$/.test(termsRaw) ? `${termsRaw} Days` : termsRaw) : '30 Days';
 
+    const city = clean(get('city'), 60);
+    const street = clean(get('address'), 200);
+    const supplierId = clean(get('supplierId'), 30);
+    const remarks = clean(get('remarks'), 300);
     const fields: Omit<Vendor, 'id'> = {
       name,
       email,
       contactPerson: clean(get('contact'), 80),
       phone: clean(get('phone'), 30),
-      address: clean(get('address'), 200),
+      // Address used on POs and RFQs includes the city
+      address: [street, city && !street.toLowerCase().includes(city.toLowerCase()) ? city : ''].filter(Boolean).join(', '),
+      ...(city ? { city } : {}),
+      ...(supplierId ? { supplierId } : {}),
+      ...(remarks ? { remarks } : {}),
       gstin,
       rating: rating === null ? 4 : round2(rating),
-      suppliedMaterialCodes: supplied.codes,
+      suppliedMaterialCodes: [...new Set([...cats.codes, ...supplied.codes])].sort(),
       standardCreditPeriod: terms,
       avgLeadDays: lead === null ? 3 : Math.round(lead),
       status,
@@ -603,7 +680,7 @@ export function buildVendorImportPlan(
     const current = sameInFile || (existingVendor && (updatedById.get(existingVendor.id) || existingVendor));
     if (sameInFile) {
       plan.warnings.push({ rowNumber, message: `Same email as an earlier row - materials combined` });
-      const merged = { ...sameInFile, ...fields, suppliedMaterialCodes: [...new Set([...sameInFile.suppliedMaterialCodes, ...supplied.codes])].sort() };
+      const merged = { ...sameInFile, ...fields, suppliedMaterialCodes: [...new Set([...sameInFile.suppliedMaterialCodes, ...fields.suppliedMaterialCodes])].sort() };
       addedByEmail.set(email, merged);
       if (updatedById.has(merged.id)) updatedById.set(merged.id, merged);
     } else if (current) {
@@ -679,43 +756,56 @@ export const SAMPLE_MATERIAL_ROWS: (string | number)[][] = [
 
 /** Sample vendors whose "Materials Can Supply" entries come from the dropdown list built from the materials. */
 export function buildSampleVendorRows(options: SupplyOption[]): string[][] {
-  const pick = (want: string) => options.find((o) => o.label === want)?.label || want;
-  const groupLabel = (code: string) => options.find((o) => o.code === code && o.label.startsWith('All '))?.label || `#${code}`;
+  const item = (code: string) => options.find((o) => o.code === code && !o.label.startsWith('All '))?.label || code;
+  const category = (code: string) => MASTER_CATEGORIES.find((c) => c.code === code)?.name || code;
   // Example registration details (correct format, not real): PAN taken from the GSTIN, or made up when the row has none
   let n = 0;
-  const v = (name: string, email: string, supplies: string[], contact: string, phone: string, gstin: string, address: string, terms: string, lead: number, rating: number, status: string) => {
+  const v = (o: { name: string; contact: string; phone: string; categories: string[]; items?: string[]; gstin?: string; address: string; city: string; terms: string; remarks?: string }) => {
     const i = n++;
-    const s = [...supplies, ...Array(VENDOR_SUPPLY_COLUMNS).fill('')].slice(0, VENDOR_SUPPLY_COLUMNS);
     const letter = (k: number) => String.fromCharCode(65 + (k % 26));
-    const pan = gstin ? gstin.slice(2, 12) : `AAB${letter(i + 2)}${letter(i * 7 + 3)}${String(4101 + i * 37).slice(-4)}${letter(i * 3 + 11)}`;
-    const gst = gstin || `27${pan}1Z${(i % 9) + 1}`;
+    const pan = o.gstin ? o.gstin.slice(2, 12) : `AAB${letter(i + 2)}${letter(i * 7 + 3)}${String(4101 + i * 37).slice(-4)}${letter(i * 3 + 11)}`;
     const msme = i % 3 !== 2;
-    return [
-      name, email, ...s, contact, phone,
-      gst, pan,
-      name, `5010${String(23456789 + i * 1013).padStart(8, '0')}`, ['HDFC0001234', 'ICIC0000456', 'SBIN0005678', 'UTIB0000789'][i % 4], ['HDFC Bank', 'ICICI Bank', 'State Bank of India', 'Axis Bank'][i % 4], address,
-      msme ? 'Yes' : 'No', msme ? `UDYAM-MH-26-${String(1234567 + i * 11).padStart(7, '0')}` : '', msme ? ['Micro', 'Small', 'Medium'][i % 3] : '',
-      address, terms, String(lead), String(rating), status,
-    ];
+    const values: Record<string, string> = {
+      supplierId: `SUP-${String(i + 1).padStart(3, '0')}`,
+      name: o.name,
+      contact: o.contact,
+      phone: o.phone,
+      email: `replace-with-real-email-${i + 1}@example.com`,
+      materialCategory: o.categories.map(category).join(', '),
+      address: o.address,
+      city: o.city,
+      gstin: o.gstin || `27${pan}1Z${(i % 9) + 1}`,
+      pan,
+      accountName: o.name,
+      accountNumber: `5010${String(23456789 + i * 1013).padStart(8, '0')}`,
+      ifsc: ['HDFC0001234', 'ICIC0000456', 'SBIN0005678', 'UTIB0000789'][i % 4],
+      bankName: ['HDFC Bank', 'ICICI Bank', 'State Bank of India', 'Axis Bank'][i % 4],
+      branch: o.city,
+      msme: msme ? 'Yes' : 'No',
+      udyamNumber: msme ? `UDYAM-MH-26-${String(1234567 + i * 11).padStart(7, '0')}` : '',
+      msmeCategory: msme ? ['Micro', 'Small', 'Medium'][i % 3] : '',
+      terms: o.terms,
+      remarks: o.remarks || '',
+      leadDays: String(2 + (i % 5)),
+      rating: '4',
+      status: 'Approved',
+    };
+    (o.items || []).slice(0, VENDOR_SUPPLY_COLUMNS).forEach((it, k) => (values[k === 0 ? 'materials' : `materials${k + 1}`] = it));
+    return VENDOR_COLUMNS.map((c) => values[c.key] ?? '');
   };
   return [
-    v('Shree Ganesh Cement Traders', 'replace-with-real-email-1@example.com', [pick('OPC CEMENT 53 GRADE'), pick('PPC CEMENT'), pick('WHITE CEMENT')], 'Rakesh Jain', '+91 98200 11111', '27AABCS1234A1Z5', 'Bhiwandi, Thane', '30 Days', 2, 4.6, 'Preferred'),
-    v('UltraBuild Cement Depot', 'replace-with-real-email-2@example.com', [groupLabel('001')], 'Meena Shah', '+91 98200 22222', '', 'Wakad, Pune', '15 Days', 1, 4.2, 'Approved'),
-    v('Mahalaxmi Steel Suppliers', 'replace-with-real-email-3@example.com', [pick('TMT BAR FE550D 8MM'), pick('TMT BAR FE550D 12MM'), pick('TMT BAR FE550D 16MM'), pick('BINDING WIRE')], 'Sunil Patil', '+91 98200 33333', '27AABCM5678B1Z2', 'Chakan MIDC, Pune', '45 Days', 3, 4.7, 'Preferred'),
-    v('Tata Steel Stockist Pune', 'replace-with-real-email-4@example.com', [groupLabel('002')], 'Anil Kulkarni', '+91 98200 44444', '', 'Bhosari, Pune', 'Advance', 2, 4.4, 'Approved'),
-    v('Om Sai Sand & Aggregates', 'replace-with-real-email-5@example.com', [pick('CRUSH SAND'), pick('PLASTER SAND'), pick('AGGREGATE 20MM'), pick('AGGREGATE 10MM')], 'Ganpat More', '+91 98200 55555', '', 'Wagholi, Pune', 'Advance', 1, 4.0, 'Approved'),
-    v('Siporex Block Centre', 'replace-with-real-email-6@example.com', [pick('AAC BLOCK 600X200X150'), pick('BLOCK ADHESIVE')], 'Vikas Rao', '+91 98200 66666', '27AABCS9012C1Z9', 'Talegaon, Pune', '30 Days', 3, 4.3, 'Verified'),
-    v('Krishna Bricks Kiln', 'replace-with-real-email-7@example.com', [pick('RED CLAY BRICK')], 'Krishna Pawar', '+91 98200 77777', '', 'Shirur, Pune', 'Advance', 2, 3.9, 'Approved'),
-    v('Dr. Fixit Waterproofing Dealer', 'replace-with-real-email-8@example.com', [pick('SBR LATEX WATERPROOFING'), groupLabel('005')], 'Priya Joshi', '+91 98200 88888', '', 'Kothrud, Pune', '30 Days', 2, 4.5, 'Approved'),
-    v('Kajaria Tile Gallery', 'replace-with-real-email-9@example.com', [pick('VITRIFIED TILE 600X600'), pick('TILE ADHESIVE C2')], 'Rahul Mehta', '+91 98200 99999', '27AABCK3456D1Z1', 'Baner, Pune', '45 Days', 4, 4.6, 'Preferred'),
-    v('Granite House', 'replace-with-real-email-10@example.com', [pick('GRANITE 18MM')], 'Imran Shaikh', '+91 98201 10101', '', 'Kondhwa, Pune', '30 Days', 5, 4.1, 'Approved'),
-    v('Woodcraft Doors & Hardware', 'replace-with-real-email-11@example.com', [pick('FLUSH DOOR 32MM'), groupLabel('008')], 'Nitin Deshpande', '+91 98201 20202', '', 'Hadapsar, Pune', '30 Days', 7, 4.2, 'Approved'),
-    v('Alufit Windows', 'replace-with-real-email-12@example.com', [pick('ALUMINIUM SLIDING WINDOW')], 'Sameer Khan', '+91 98201 30303', '', 'Pimpri, Pune', 'Advance', 10, 4.0, 'Under Review'),
-    v('Polycab Electricals Distributor', 'replace-with-real-email-13@example.com', [pick('FR CABLE 2.5 SQMM'), pick('MODULAR SWITCH 6A')], 'Deepak Agarwal', '+91 98201 40404', '27AABCP7890E1Z4', 'Budhwar Peth, Pune', '30 Days', 2, 4.5, 'Preferred'),
-    v('Astral Pipes Stockist', 'replace-with-real-email-14@example.com', [pick('CPVC PIPE 1 INCH'), pick('UPVC FITTINGS SET')], 'Kiran Bhosale', '+91 98201 50505', '', 'Nigdi, Pune', '15 Days', 2, 4.3, 'Approved'),
-    v('Asian Paints Colour World', 'replace-with-real-email-15@example.com', [pick('EXTERIOR EMULSION'), pick('WALL PUTTY')], 'Swati Kale', '+91 98201 60606', '', 'Aundh, Pune', '30 Days', 2, 4.4, 'Approved'),
-    v('SafeSite Safety Supplies', 'replace-with-real-email-16@example.com', [pick('SAFETY HELMET'), pick('SAFETY SIGNAGE BOARD')], 'Rohit Nair', '+91 98201 70707', '', 'Swargate, Pune', 'Advance', 1, 4.1, 'Approved'),
+    v({ name: 'Shree Ganesh Cement & Building Materials', contact: 'Rakesh Jain', phone: '+91 98200 11111', categories: ['CIV'], gstin: '27AABCS1234A1Z5', address: 'Shop 4, Market Yard', city: 'Pune', terms: '30 Days', remarks: 'Cement, sand, aggregates, blocks' }),
+    v({ name: 'Mahalaxmi Steel Suppliers', contact: 'Sunil Patil', phone: '+91 98200 33333', categories: ['FAB'], items: [item('CIV-0009'), item('CIV-0010')], gstin: '27AABCM5678B1Z2', address: 'Plot 12, Chakan MIDC', city: 'Pune', terms: '45 Days' }),
+    v({ name: 'Om Sai Sand & Aggregates', contact: 'Ganpat More', phone: '+91 98200 55555', categories: [], items: [item('CIV-0007'), item('CIV-0008'), item('EXT-0353')], address: 'Wagholi', city: 'Pune', terms: 'Advance', remarks: 'Sand and aggregates only' }),
+    v({ name: 'Astral Pipes & Sanitary Stockist', contact: 'Kiran Bhosale', phone: '+91 98201 50505', categories: ['PLB'], address: 'Nigdi', city: 'Pune', terms: '15 Days' }),
+    v({ name: 'Polycab Electricals Distributor', contact: 'Deepak Agarwal', phone: '+91 98201 40404', categories: ['ELE', 'ELV'], gstin: '27AABCP7890E1Z4', address: 'Budhwar Peth', city: 'Pune', terms: '30 Days' }),
+    v({ name: 'CoolAir HVAC & Fire Systems', contact: 'Meena Shah', phone: '+91 98200 22222', categories: ['MEC'], address: 'Wakad', city: 'Pune', terms: '30 Days' }),
+    v({ name: 'Woodcraft Interiors', contact: 'Nitin Deshpande', phone: '+91 98201 20202', categories: ['INT', 'KIT'], address: 'Hadapsar', city: 'Pune', terms: '30 Days' }),
+    v({ name: 'Kajaria Tile Gallery', contact: 'Rahul Mehta', phone: '+91 98200 99999', categories: [], items: [item('CIV-0072'), item('CIV-0083'), item('CIV-0084')], gstin: '27AABCK3456D1Z1', address: 'Baner', city: 'Pune', terms: '45 Days' }),
+    v({ name: 'Metro Infra Road Materials', contact: 'Anil Kulkarni', phone: '+91 98200 44444', categories: ['EXT'], address: 'Bhosari', city: 'Pune', terms: 'Advance' }),
+    v({ name: 'Elevate Lifts Pvt Ltd', contact: 'Sameer Khan', phone: '+91 98201 30303', categories: ['LFT'], address: 'Pimpri', city: 'Pune', terms: '30 Days', remarks: 'Supply, installation and AMC' }),
+    v({ name: 'SafeSite Consumables', contact: 'Rohit Nair', phone: '+91 98201 70707', categories: ['CON'], address: 'Swargate', city: 'Pune', terms: 'Advance' }),
     // Typed by hand with spelling mistakes: shows the automatic spelling correction / AI matching
-    v('Balaji Building Materials', 'replace-with-real-email-17@example.com', ['Cemnt, TMT Stel bars, Plaster sannd'], 'Balaji Shinde', '+91 98201 80808', '', 'Moshi, Pune', '30 Days', 2, 4.0, 'Approved'),
+    v({ name: 'Balaji Building Materials', contact: 'Balaji Shinde', phone: '+91 98201 80808', categories: [], items: ['Cemnt, TMT stel bars, River sannd'], address: 'Moshi', city: 'Pune', terms: '30 Days' }),
   ];
 }

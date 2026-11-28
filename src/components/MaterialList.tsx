@@ -3,6 +3,7 @@ import { Material, MaterialCategory, Project, User, InventoryTransaction, RateHi
 import MaterialVerificationPanel, { newVerificationDraft, verificationError, toVerification, VerificationDraft } from './MaterialVerificationPanel';
 import { Search, Filter, Plus, Trash2, ArrowUpRight, ArrowDownLeft, AlertCircle, AlertTriangle, Bell, X, HelpCircle, Lock, TrendingUp, Hash, Receipt, FileText, Check, ShoppingCart, BookOpen, Upload, Users } from 'lucide-react';
 import BulkUploadModal from './BulkUploadModal';
+import { isLowStock, isReorderSoon, MATERIAL_CATEGORIES } from '../lib/materialCatalog';
 import type { MaterialImportPlan, VendorImportPlan } from '../lib/bulkImport';
 import { motion, AnimatePresence } from 'motion/react';
 import MaterialRateGraphModal from './MaterialRateGraphModal';
@@ -180,7 +181,8 @@ export default function MaterialList({
 
   // Dynamic category pills list including custom categories in inventory
   const allCategoryPills = useMemo(() => {
-    const set = new Set<string>(CATEGORIES);
+    // The client's main categories first, then any other category used by a material added by hand
+    const set = new Set<string>(MATERIAL_CATEGORIES.map((c) => c.name));
     materials.forEach((m) => {
       if (m.category && m.category.trim()) {
         set.add(m.category.trim());
@@ -209,11 +211,11 @@ export default function MaterialList({
   }, [materials, selectedProjectId]);
 
   const lowStockCount = useMemo(() => {
-    return projectMaterials.filter(m => m.currentStock <= m.minThreshold).length;
+    return projectMaterials.filter(isLowStock).length;
   }, [projectMaterials]);
 
   const reorderCount = useMemo(() => {
-    return projectMaterials.filter(m => m.currentStock > m.minThreshold && m.currentStock <= (m.minThreshold * 2)).length;
+    return projectMaterials.filter(isReorderSoon).length;
   }, [projectMaterials]);
 
   // Filter materials based on selected project, category, stock alert filter, and search query
@@ -223,9 +225,9 @@ export default function MaterialList({
     
     let stockMatches = true;
     if (activeStockFilter === 'low') {
-      stockMatches = mat.currentStock <= mat.minThreshold;
+      stockMatches = isLowStock(mat);
     } else if (activeStockFilter === 'reorder') {
-      stockMatches = mat.currentStock > mat.minThreshold && mat.currentStock <= (mat.minThreshold * 2);
+      stockMatches = isReorderSoon(mat);
     }
 
     const searchMatches = mat.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -424,14 +426,6 @@ export default function MaterialList({
                 >
                   <Users size={16} /> Bulk Upload Vendors
                 </button>
-                <button
-                  id="btn-bulk-upload-materials"
-                  onClick={() => setBulkKind('materials')}
-                  className="px-4 py-2.5 rounded-lg bg-[#23408e] hover:bg-[#1b3170] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
-                  title="Upload your material list (Excel/CSV) for all sites"
-                >
-                  <Upload size={16} /> Bulk Upload Materials
-                </button>
               </>
             )}
           </div>
@@ -440,7 +434,7 @@ export default function MaterialList({
 
       {bulkUpload && (
         <BulkUploadModal
-          kind={bulkKind || 'materials'}
+          kind={bulkKind || 'vendors'}
           isOpen={!!bulkKind}
           onClose={() => setBulkKind(null)}
           selectedProjectId={selectedProjectId}
@@ -556,9 +550,9 @@ export default function MaterialList({
             </thead>
               <tbody className="text-[13px]">
                 {filteredMaterials.map((mat, index) => {
-                  const isLowStock = mat.currentStock <= mat.minThreshold;
-                  const isCritical = mat.currentStock === 0;
-                  const isReorder = !isLowStock && mat.currentStock <= (mat.minThreshold * 2);
+                  const isLow = isLowStock(mat);
+                  const isCritical = isLow && mat.currentStock === 0;
+                  const isReorder = isReorderSoon(mat);
                   const isQuickActive = activeQuickTx?.id === mat.id;
                   const stockHealth = Math.min((mat.currentStock / (mat.minThreshold || 1)) * 100, 150);
 
@@ -567,11 +561,11 @@ export default function MaterialList({
                       <tr
                         id={`mat-row-${mat.id}`}
                         className={`border-b border-slate-100 transition-colors hover:bg-[#f5f8fd] ${
-                          isLowStock ? 'bg-rose-50/60' : isReorder ? 'bg-amber-50/50' : 'bg-white'
+                          isLow ? 'bg-rose-50/60' : isReorder ? 'bg-amber-50/50' : 'bg-white'
                         }`}
                       >
                         {/* Sr. No. */}
-                        <td className={`px-3 py-3 text-center text-xs font-medium text-slate-500 border-l-[3px] ${isLowStock ? 'border-l-rose-500' : isReorder ? 'border-l-amber-400' : 'border-l-transparent'}`}>{index + 1}</td>
+                        <td className={`px-3 py-3 text-center text-xs font-medium text-slate-500 border-l-[3px] ${isLow ? 'border-l-rose-500' : isReorder ? 'border-l-amber-400' : 'border-l-transparent'}`}>{index + 1}</td>
 
                         {/* Description / Name */}
                         <td className="px-3 py-3">
@@ -579,7 +573,16 @@ export default function MaterialList({
                             <span className="shrink-0 mt-0.5 px-1.5 py-0.5 bg-[#eaf0fb] text-[#23408e] border border-[#c9d6f2] font-mono font-semibold text-[10px] rounded">
                               #{resolveMaterialCode(mat)}
                             </span>
-                            <span className="font-semibold text-slate-900 leading-snug">{mat.name}</span>
+                            <span className="min-w-0">
+                              <span className="block font-semibold text-slate-900 leading-snug">{mat.name}</span>
+                              {(mat.materialGroup && mat.materialGroup !== mat.category) || mat.unit ? (
+                                <span className="block text-[11px] text-slate-500 mt-0.5">
+                                  {[mat.materialGroup && mat.materialGroup !== mat.category ? mat.materialGroup : '', mat.unit ? `Unit: ${mat.unit}` : '', mat.hsnCode ? `HSN ${mat.hsnCode}` : '']
+                                    .filter(Boolean)
+                                    .join(' • ')}
+                                </span>
+                              ) : null}
+                            </span>
                           </div>
                         </td>
 
@@ -597,20 +600,20 @@ export default function MaterialList({
 
                         {/* Current Stock */}
                         <td className="px-3 py-3 text-right whitespace-nowrap">
-                          <span className={`font-semibold ${isLowStock ? 'text-rose-700' : isReorder ? 'text-amber-700' : 'text-slate-900'}`}>
+                          <span className={`font-semibold ${isLow ? 'text-rose-700' : isReorder ? 'text-amber-700' : 'text-slate-900'}`}>
                             {mat.currentStock.toLocaleString('en-IN')}
                           </span>{' '}
                           <span className="text-xs text-slate-500">{mat.unit}</span>
-                          {(isLowStock || isReorder) && (
+                          {(isLow || isReorder) && (
                             <div className="mt-1">
                               <span className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
                                 isCritical
                                   ? 'bg-rose-600 text-white border-rose-600'
-                                  : isLowStock
+                                  : isLow
                                   ? 'bg-rose-50 text-rose-700 border-rose-200'
                                   : 'bg-amber-50 text-amber-800 border-amber-200'
                               }`}>
-                                {isCritical ? 'Out of stock' : isLowStock ? 'Low stock' : 'Reorder soon'}
+                                {isCritical ? 'Out of stock' : isLow ? 'Low stock' : 'Reorder soon'}
                               </span>
                             </div>
                           )}

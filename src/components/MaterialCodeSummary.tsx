@@ -589,7 +589,7 @@ export default function MaterialCodeSummary({
                           </thead>
                           <tbody className="divide-y divide-slate-100 font-medium">
                             {group.materials.map((mat) => {
-                              const isLow = mat.currentStock <= mat.minThreshold;
+                              const isLow = mat.minThreshold > 0 && mat.currentStock <= mat.minThreshold;
                               const stockVal = (mat.currentStock || 0) * (mat.unitCost || 0);
                               const invested = mat.totalPrice && mat.totalPrice > 0 ? mat.totalPrice : stockVal;
 
