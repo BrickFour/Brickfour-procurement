@@ -3,6 +3,8 @@ const brandLogo = '/brickfour-logo.jpeg';
 import { User, Project } from '../types';
 import { ShieldCheck, HardHat, UserPlus, X, LogIn, CheckCircle2, Building2, KeyRound, Mail, AlertCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import SiteManagerCredentialsDialog, { CredentialsDialogData } from './SiteManagerCredentialsDialog';
+import { generateSitePassword, isValidLoginEmail } from '../lib/siteManagerCredentials';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -35,9 +37,12 @@ export default function AuthModal({
   // New site manager form state
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('site123password');
+  const [password, setPassword] = useState(() => generateSitePassword());
   const [phone, setPhone] = useState('');
   const [title, setTitle] = useState('');
+  const [smError, setSmError] = useState('');
+  // Confirmation pop-up (login details + "Register"); the login details are then emailed automatically
+  const [confirmData, setConfirmData] = useState<CredentialsDialogData | null>(null);
 
   const adminUsers = users.filter((u) => u.role === 'admin');
   const siteManagers = users.filter((u) => u.role === 'site_manager');
@@ -104,39 +109,38 @@ export default function AuthModal({
 
   const handleAddManager = (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !email.trim()) return;
+    const cleanEmail = email.trim().toLowerCase();
+    const managerPass = password.trim();
+    if (!name.trim()) return setSmError('Enter the site manager\'s full name.');
+    if (!isValidLoginEmail(cleanEmail)) return setSmError('Enter a valid email address.');
+    const owner = users.find((u) => (u.email || '').trim().toLowerCase() === cleanEmail);
+    if (owner) return setSmError(`This email is already used by ${owner.name}'s login.`);
+    if (managerPass.length < 6) return setSmError('Password must be at least 6 characters.');
+    setSmError('');
 
-    const managerPass = password || 'site123password';
-
-    onAddSiteManager({
-      name,
-      email,
+    setConfirmData({
+      title: 'Register site manager',
+      managerName: name.trim(),
+      managerEmail: cleanEmail,
       password: managerPass,
-      phone,
-      title: title || 'Site Engineer',
-      role: 'site_manager',
+      sites: [],
+      confirmLabel: 'Register',
+      onConfirm: () => {
+        onAddSiteManager({
+          name: name.trim(),
+          email: cleanEmail,
+          password: managerPass,
+          phone: phone.trim(),
+          title: title.trim() || 'Site Engineer',
+          role: 'site_manager',
+        });
+        setName('');
+        setEmail('');
+        setPassword(generateSitePassword());
+        setPhone('');
+        setTitle('');
+      },
     });
-
-    // Auto trigger mailto dispatch
-    try {
-      const subject = encodeURIComponent(`[PRAVAH] Site Manager Account Credentials - ${name}`);
-      const body = encodeURIComponent(
-        `Hello ${name},\n\nYour Site Manager account has been registered on the PRAVAH Construction Site Portal.\n\nYour login credentials are:\n- Login Email: ${email}\n- Password: ${managerPass}\n- Designation: ${title || 'Site Engineer'}\n\nPlease log in to access your site dashboard and manage material stock.\n\nRegards,\nPRAVAH Central Operations`
-      );
-      window.open(`mailto:${email}?subject=${subject}&body=${body}`, '_blank');
-    } catch {
-      // Fallback
-    }
-
-    alert(`Site Manager account created! Credentials automatically dispatched to ${email}.\n\nEmail: ${email}\nPassword: ${managerPass}`);
-
-    // Reset
-    setName('');
-    setEmail('');
-    setPassword('site123password');
-    setPhone('');
-    setTitle('');
-    setActiveTab('login');
   };
 
   const setSampleLogin = (e: string, p: string) => {
@@ -537,6 +541,8 @@ export default function AuthModal({
                 </div>
               </div>
 
+              {smError && <p role="alert" className="text-xs text-rose-700">{smError}</p>}
+
               <div className="pt-3 border-t border-slate-200 flex gap-2.5">
                 <button
                   id="btn-cancel-add-sm"
@@ -551,13 +557,22 @@ export default function AuthModal({
                   type="submit"
                   className="flex-1 bg-slate-950 hover:bg-black text-white text-xs font-extrabold py-2.5 rounded-xl shadow-xs transition-colors cursor-pointer"
                 >
-                  Save Credentials
+                  Continue
                 </button>
               </div>
             </motion.form>
           )}
         </AnimatePresence>
       </motion.div>
+      {confirmData && (
+        <SiteManagerCredentialsDialog
+          data={confirmData}
+          onClose={() => {
+            setConfirmData(null);
+            if (!name) setActiveTab('login');
+          }}
+        />
+      )}
     </div>
   );
 }

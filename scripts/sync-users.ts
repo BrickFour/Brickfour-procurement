@@ -1,7 +1,7 @@
 /**
- * Makes the database's login list match the users defined in src/initialData.ts:
- * adds new users, updates changed ones and removes any login that is no longer listed
- * (other collections are not touched).
+ * Brings the fixed logins defined in src/initialData.ts (admins and department staff) into the database:
+ * adds new ones and updates changed ones. Logins created in the app (site managers registered by an admin)
+ * are kept; only the retired sample logins listed in RETIRED are removed.
  *
  *   node scripts/sync-users.ts            # show what would change
  *   node scripts/sync-users.ts --apply    # apply it
@@ -9,6 +9,9 @@
 import 'dotenv/config';
 import { MongoClient } from 'mongodb';
 import { INITIAL_USERS } from '../src/initialData.ts';
+
+/** Sample / removed logins (the approver role and the two sample site managers) */
+const RETIRED = new Set(['approver-1', 'sm-1', 'sm-2']);
 
 async function main() {
   const uri = process.env.MONGODB_URI;
@@ -21,8 +24,7 @@ async function main() {
   try {
     const users = client.db(dbName).collection('users');
     const current = await users.find({}, { projection: { _id: 0, id: 1, email: 1, role: 1 } }).toArray();
-    const wanted = new Set(INITIAL_USERS.map((u) => u.id));
-    const toRemove = current.filter((u: any) => !wanted.has(u.id));
+    const toRemove = current.filter((u: any) => RETIRED.has(u.id));
     const existingIds = new Set(current.map((u: any) => u.id));
     const toAdd = INITIAL_USERS.filter((u) => !existingIds.has(u.id));
 
@@ -40,7 +42,7 @@ async function main() {
       await users.updateOne({ id: u.id }, { $set: u, $setOnInsert: { _createdAt: now } }, { upsert: true });
     }
     if (toRemove.length) await users.deleteMany({ id: { $in: toRemove.map((u: any) => u.id) } });
-    console.log(`\nDone: ${INITIAL_USERS.length} login(s) in the database.`);
+    console.log(`\nDone: ${await users.countDocuments()} login(s) in the database.`);
   } finally {
     await client.close();
   }

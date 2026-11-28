@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { Project, User } from '../types';
-import { Building2, UserCheck, ShieldCheck, UserPlus, HardHat, AlertCircle, Plus, Mail, KeyRound, Send, CheckCircle2, RefreshCw } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
-import { sendEmailNotification } from '../services/emailService';
+import { Building2, UserCheck, ShieldCheck, UserPlus, HardHat, AlertCircle, Plus, Mail, KeyRound } from 'lucide-react';
+import SiteManagerCredentialsDialog, { CredentialsDialogData } from './SiteManagerCredentialsDialog';
 
 interface AdminProjectManagerProps {
   projects: Project[];
@@ -19,83 +18,38 @@ export default function AdminProjectManager({
   onOpenAddProject,
   onOpenAddSiteManager,
 }: AdminProjectManagerProps) {
-  const [selectedManagerMap, setSelectedManagerMap] = useState<Record<string, string>>({});
-  const [resentEmailId, setResentEmailId] = useState<string | null>(null);
-  const [dispatchedEmail, setDispatchedEmail] = useState<{
-    projectName: string;
-    location: string;
-    manager: string;
-    managerEmail: string;
-    managerPassword?: string;
-    sentAt: string;
-  } | null>(null);
-  const [isCopied, setIsCopied] = useState(false);
+  // Confirmation pop-up (details + confirm button); the login details are then emailed to the site manager
+  const [confirmData, setConfirmData] = useState<CredentialsDialogData | null>(null);
 
   const siteManagers = users.filter((u) => u.role === 'site_manager');
 
+  // Assign a site manager to a site: confirm first, then save and email their login details
   const handleManagerSelectChange = (projectId: string, managerUserId: string) => {
-    setSelectedManagerMap((prev) => ({ ...prev, [projectId]: managerUserId }));
     const managerUser = siteManagers.find((u) => u.id === managerUserId);
     const targetProject = projects.find((p) => p.id === projectId);
-
-    if (managerUser) {
-      onAssignManager(projectId, managerUser);
-
-      const now = new Date();
-      const formattedTime = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ', ' + now.toLocaleDateString();
-      const pass = managerUser.password || 'site123password';
-      const projName = targetProject?.name || 'Assigned Site Project';
-      const loc = targetProject?.location || 'Site Location';
-
-      setDispatchedEmail({
-        projectName: projName,
-        location: loc,
-        manager: managerUser.name,
-        managerEmail: managerUser.email,
-        managerPassword: pass,
-        sentAt: formattedTime,
-      });
-
-      // Dispatch Resend Email API call
-      sendEmailNotification({
-        to: 'pranavk.aconsultancy@gmail.com',
-        subject: `[PRAVAH] Construction Site Assignment & Login Credentials - ${projName}`,
-        body: `Hello ${managerUser.name},\n\nYou have been assigned as the Site Manager for: ${projName} (${loc}).\n\nYour site access credentials for the PRAVAH Construction Portal are:\n- Assigned Site: ${projName}\n- Login Email: ${managerUser.email}\n- Password: ${pass}\n\nPlease log in to access your site dashboard, update material stock levels, and log transactions.\n\nRegards,\nPRAVAH Central Operations`,
-        fromName: 'PRAVAH Central Operations',
-        type: 'Site Assignment Credentials',
-      });
-    }
+    if (!managerUser || !targetProject) return;
+    setConfirmData({
+      title: `Assign site manager to ${targetProject.name}`,
+      managerName: managerUser.name,
+      managerEmail: managerUser.email,
+      password: managerUser.password || '',
+      sites: [{ name: targetProject.name, location: targetProject.location, startDate: targetProject.startDate, status: targetProject.status }],
+      confirmLabel: 'Assign',
+      onConfirm: () => onAssignManager(projectId, managerUser),
+    });
   };
 
+  // Send a site manager their login details again (e.g. they lost the email)
   const handleResendCredentials = (m: User) => {
-    const password = m.password || 'site123password';
-    const assignedProjects = projects.filter((p) => p.managerId === m.id || p.manager === m.name);
-    const projName = assignedProjects.map(p => p.name).join(', ') || 'Assigned Construction Site';
-    const loc = assignedProjects.map(p => p.location).join(', ') || 'Primary Location';
-
-    const now = new Date();
-    const formattedTime = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ', ' + now.toLocaleDateString();
-
-    setResentEmailId(m.id);
-    setTimeout(() => {
-      setResentEmailId(null);
-      setDispatchedEmail({
-        projectName: projName,
-        location: loc,
-        manager: m.name,
-        managerEmail: m.email,
-        managerPassword: password,
-        sentAt: formattedTime,
-      });
-
-      sendEmailNotification({
-        to: 'pranavk.aconsultancy@gmail.com',
-        subject: `[PRAVAH] Construction Site Login Credentials - ${m.name}`,
-        body: `Hello ${m.name},\n\nHere are your login credentials for the PRAVAH Construction Site Portal:\n- Assigned Sites: ${projName}\n- Login Email: ${m.email}\n- Password: ${password}\n\nPlease log in to manage material stock and site transactions.\n\nRegards,\nPRAVAH Central Operations`,
-        fromName: 'PRAVAH Central Operations',
-        type: 'Credentials Dispatch',
-      });
-    }, 400);
+    const assignedProjects = projects.filter((p) => p.managerId === m.id);
+    setConfirmData({
+      title: `Email login details to ${m.name}`,
+      managerName: m.name,
+      managerEmail: m.email,
+      password: m.password || '',
+      sites: assignedProjects.map((p) => ({ name: p.name, location: p.location, startDate: p.startDate, status: p.status })),
+      confirmLabel: 'Send email',
+    });
   };
 
   const assignedCount = projects.filter((p) => p.managerId || siteManagers.some((u) => u.name === p.manager)).length;
@@ -191,7 +145,7 @@ export default function AdminProjectManager({
                     <td className="py-3 px-4">
                       <select
                         id={`select-manager-${proj.id}`}
-                        value={selectedManagerMap[proj.id] || assignedUserId}
+                        value={assignedUserId}
                         onChange={(e) => handleManagerSelectChange(proj.id, e.target.value)}
                         aria-label={`Site manager for ${proj.name}`}
                         className="bg-white border border-slate-300 text-slate-800 text-sm rounded-lg px-3 py-1.5 cursor-pointer focus:outline-hidden focus:border-[#23408e] focus:ring-1 focus:ring-[#23408e]/20"
@@ -235,7 +189,7 @@ export default function AdminProjectManager({
         <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {siteManagers.map((m) => {
             const assignedProjects = projects.filter((p) => p.managerId === m.id || p.manager === m.name);
-            const pass = m.password || 'site123password';
+            const pass = m.password || '—';
 
             return (
               <div key={m.id} className="p-4 rounded-xl border border-slate-200 bg-white flex flex-col justify-between gap-3 hover:border-[#c9d6f2] transition-colors">
@@ -280,20 +234,10 @@ export default function AdminProjectManager({
                 <button
                   id={`btn-resend-email-${m.id}`}
                   onClick={() => handleResendCredentials(m)}
-                  disabled={resentEmailId === m.id}
-                  className="w-full py-2 rounded-lg border border-[#23408e] text-[#23408e] bg-white hover:bg-[#f5f8fd] text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  className="w-full py-2 rounded-lg border border-[#23408e] text-[#23408e] bg-white hover:bg-[#f5f8fd] text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  {resentEmailId === m.id ? (
-                    <>
-                      <Send size={13} className="animate-bounce" />
-                      Dispatching Email...
-                    </>
-                  ) : (
-                    <>
-                      <Mail size={13} />
-                      Resend Credentials Email
-                    </>
-                  )}
+                  <Mail size={13} />
+                  Email Login Details
                 </button>
               </div>
             );
@@ -301,124 +245,7 @@ export default function AdminProjectManager({
         </div>
       </div>
 
-      {/* Dispatched Email Credentials Modal */}
-      <AnimatePresence>
-        {dispatchedEmail && (
-          <motion.div
-            key="admin-email-dispatched-modal-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center z-50 p-4"
-            id="admin-email-dispatched-modal"
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              className="bg-white w-full max-w-lg rounded-3xl p-6 shadow-2xl border border-slate-200 overflow-hidden relative"
-            >
-              {/* Header Banner */}
-              <div className="flex items-center gap-3 bg-emerald-50 border border-emerald-200 p-4 rounded-2xl mb-4">
-                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm animate-pulse">
-                  <Send size={20} />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-black text-emerald-950">Site Credentials Email Dispatched!</span>
-                    <span className="text-[10px] font-extrabold uppercase bg-emerald-600 text-white px-2 py-0.5 rounded-full">
-                      Delivered
-                    </span>
-                  </div>
-                  <p className="text-xs text-emerald-800 font-medium mt-0.5">
-                    Credentials & site assignment details sent to <strong className="underline">{dispatchedEmail.managerEmail}</strong>
-                  </p>
-                </div>
-              </div>
-
-              {/* Email Content Card */}
-              <div className="bg-slate-900 text-white rounded-2xl p-5 space-y-4 shadow-inner text-xs font-sans border border-slate-800">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-800 text-slate-400 text-[11px]">
-                  <div className="flex items-center gap-1.5 font-mono">
-                    <Mail size={13} className="text-emerald-400" />
-                    <span>To: <strong className="text-white">{dispatchedEmail.managerEmail}</strong></span>
-                  </div>
-                  <span className="text-[10px] text-slate-400">{dispatchedEmail.sentAt}</span>
-                </div>
-
-                <div className="space-y-1">
-                  <div className="text-slate-400 text-[10px] uppercase font-bold tracking-wider">Subject</div>
-                  <div className="font-extrabold text-slate-100 text-sm">
-                    [PRAVAH] Construction Site Assignment & Login Credentials
-                  </div>
-                </div>
-
-                <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700/60 space-y-2 text-slate-200">
-                  <p className="font-bold text-emerald-400 text-xs">Hello {dispatchedEmail.manager},</p>
-                  <p className="text-[11px] leading-relaxed text-slate-300">
-                    You have been assigned as Site Manager for <strong>{dispatchedEmail.projectName}</strong>. Your login credentials for the PRAVAH Construction Site Portal are ready.
-                  </p>
-
-                  <div className="bg-slate-950/90 p-3 rounded-lg border border-slate-700 font-mono text-[11px] space-y-1.5 my-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Portal URL:</span>
-                      <span className="text-sky-400 font-bold">PRAVAH Construction App</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Login Email:</span>
-                      <span className="text-amber-300 font-bold">{dispatchedEmail.managerEmail}</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Password:</span>
-                      <span className="text-emerald-300 font-bold">{dispatchedEmail.managerPassword}</span>
-                    </div>
-                    <div className="flex items-center justify-between pt-1 border-t border-slate-800 text-[10px]">
-                      <span className="text-slate-500">Assigned Site:</span>
-                      <span className="text-slate-300 font-semibold">{dispatchedEmail.projectName} ({dispatchedEmail.location})</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-5">
-                <a
-                  id="btn-admin-open-email-client"
-                  href={`mailto:${dispatchedEmail.managerEmail}?subject=${encodeURIComponent(`[PRAVAH] Construction Site Assignment & Login Credentials - ${dispatchedEmail.projectName}`)}&body=${encodeURIComponent(`Hello ${dispatchedEmail.manager},\n\nYou have been assigned as the Site Manager for: ${dispatchedEmail.projectName} (${dispatchedEmail.location}).\n\nYour site access credentials for the PRAVAH Construction Portal are:\n- Assigned Site: ${dispatchedEmail.projectName}\n- Login Email: ${dispatchedEmail.managerEmail}\n- Password: ${dispatchedEmail.managerPassword}\n\nPlease log in to access your site dashboard and update material stock levels.\n\nRegards,\nPRAVAH Central Operations`)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="bg-[#23408e] hover:bg-[#1b3170] text-white text-sm font-semibold py-2.5 px-3 rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1.5 text-center"
-                >
-                  <Mail size={15} />
-                  Open Email App to Send
-                </a>
-
-                <button
-                  id="btn-admin-copy-creds"
-                  onClick={() => {
-                    const text = `PRAVAH Site Credentials\nSite: ${dispatchedEmail.projectName}\nEmail: ${dispatchedEmail.managerEmail}\nPassword: ${dispatchedEmail.managerPassword}`;
-                    navigator.clipboard.writeText(text);
-                    setIsCopied(true);
-                    setTimeout(() => setIsCopied(false), 2000);
-                  }}
-                  className="bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold py-2.5 px-3 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5"
-                >
-                  {isCopied ? <CheckCircle2 size={15} className="text-emerald-600" /> : <Mail size={15} />}
-                  {isCopied ? 'Copied to Clipboard!' : 'Copy Credentials'}
-                </button>
-
-                <button
-                  id="btn-admin-close-email-modal"
-                  onClick={() => setDispatchedEmail(null)}
-                  className="col-span-1 sm:col-span-2 bg-[#23408e] hover:bg-[#1b3170] text-white text-sm font-semibold py-2.5 px-4 rounded-lg transition-colors cursor-pointer"
-                >
-                  Close & Done
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {confirmData && <SiteManagerCredentialsDialog data={confirmData} onClose={() => setConfirmData(null)} />}
     </div>
   );
 }

@@ -973,7 +973,9 @@ export default function App() {
   // Action: Add a Project
   const handleAddProject = (newProj: Omit<Project, 'id'> & { managerEmail?: string; managerPassword?: string }) => {
     const id = `proj-${Date.now()}`;
-    const smId = `sm-${Date.now()}`;
+    // An existing site manager keeps their own login id; a new one gets a new id
+    const existingManager = users.find((u) => u.role === 'site_manager' && (u.email || '').trim().toLowerCase() === (newProj.managerEmail || '').trim().toLowerCase());
+    const smId = existingManager?.id || `sm-${Date.now()}`;
     const project: Project = { 
       id, 
       name: newProj.name,
