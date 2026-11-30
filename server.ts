@@ -359,6 +359,8 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
       );
       const seedDoc = await db.collection(META_COLLECTION).findOne({ _id: 'seed' as any });
 
+      // Always the current data: never stored by the browser or a proxy
+      res.setHeader('Cache-Control', 'no-store');
       return res.json({
         success: true,
         seeded: Boolean(seedDoc),

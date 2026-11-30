@@ -4,19 +4,8 @@ import OrderQueryModal from './components/OrderQueryModal';
 import VendorQuoteModal from './components/VendorQuoteModal';
 import OrderQueryComparisonCenter, { DeliveryInput, DeliveryResult } from './components/OrderQueryComparisonCenter';
 import NotificationCenter from './components/NotificationCenter';
-import {
-  INITIAL_PROJECTS,
-  INITIAL_MATERIALS,
-  INITIAL_TRANSACTIONS,
-  INITIAL_USERS,
-  INITIAL_QUERIES,
-  INITIAL_CONTRACTORS,
-  INITIAL_TRANSFERS,
-  INITIAL_VENDORS,
-  INITIAL_MARKET_BENCHMARKS,
-  INITIAL_PRS,
-  INITIAL_QUOTES,
-} from './initialData';
+// Only the fixed logins are built in; all business data comes from the database (never sample data)
+import { INITIAL_USERS } from './initialData';
 import StatsGrid from './components/StatsGrid';
 import ProjectSelector from './components/ProjectSelector';
 import MaterialList from './components/MaterialList';
@@ -82,18 +71,18 @@ export default function App() {
   const [isLoadingDatabase, setIsLoadingDatabase] = useState<boolean>(true);
 
   // Data states
-  const [projects, setProjects] = useState<Project[]>(INITIAL_PROJECTS);
-  const [materials, setMaterials] = useState<Material[]>(INITIAL_MATERIALS);
-  const [transactions, setTransactions] = useState<InventoryTransaction[]>(INITIAL_TRANSACTIONS);
-  const [queries, setQueries] = useState<SiteQuery[]>(INITIAL_QUERIES);
-  const [contractors, setContractors] = useState<ContractorRecord[]>(INITIAL_CONTRACTORS);
-  const [transfers, setTransfers] = useState<InternalTransferRecord[]>(INITIAL_TRANSFERS);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [materials, setMaterials] = useState<Material[]>([]);
+  const [transactions, setTransactions] = useState<InventoryTransaction[]>([]);
+  const [queries, setQueries] = useState<SiteQuery[]>([]);
+  const [contractors, setContractors] = useState<ContractorRecord[]>([]);
+  const [transfers, setTransfers] = useState<InternalTransferRecord[]>([]);
 
   // Vendor Enquiry & Quote Comparison States (PRD Requirements)
-  const [vendors, setVendors] = useState<Vendor[]>(INITIAL_VENDORS);
-  const [marketBenchmarks, setMarketBenchmarks] = useState<MarketPriceBenchmark[]>(INITIAL_MARKET_BENCHMARKS);
-  const [prs, setPrs] = useState<ProjectRequirement[]>(INITIAL_PRS);
-  const [quotes, setQuotes] = useState<VendorQuotation[]>(INITIAL_QUOTES);
+  const [vendors, setVendors] = useState<Vendor[]>([]);
+  const [marketBenchmarks, setMarketBenchmarks] = useState<MarketPriceBenchmark[]>([]);
+  const [prs, setPrs] = useState<ProjectRequirement[]>([]);
+  const [quotes, setQuotes] = useState<VendorQuotation[]>([]);
 
   // Live quotation updates: vendors submit quotes through their secure link straight into MongoDB.
   // Poll the database so new quotes (and PR status changes) appear in the comparison automatically.
@@ -133,9 +122,9 @@ export default function App() {
 
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() => {
     try {
-      return localStorage.getItem('builder_selected_project') || 'proj-1';
+      return localStorage.getItem('builder_selected_project') || 'all';
     } catch {
-      return 'proj-1';
+      return 'all';
     }
   });
   const [users, setUsers] = useState<User[]>(INITIAL_USERS);
@@ -1553,6 +1542,37 @@ export default function App() {
       verification: details?.verification,
     });
   };
+
+  // Nothing is shown until the real data has arrived from the database (never sample data). Site manager logins
+  // also live in the database, so the login page waits too.
+  if (isLoadingDatabase || !isLiveDatabase) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 font-sans">
+        <div className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-sm p-6 text-center" role="status" aria-live="polite">
+          <img src="/brickfour-logo.jpeg" alt="Brickfour" className="h-10 mx-auto mb-4 object-contain" />
+          {isLoadingDatabase ? (
+            <>
+              <span className="inline-block w-8 h-8 rounded-full border-[3px] border-[#c9d6f2] border-t-[#23408e] animate-spin" aria-hidden="true" />
+              <p className="mt-3 text-sm font-semibold text-slate-900">Loading your data…</p>
+              <p className="mt-1 text-xs text-slate-500">This can take a few seconds the first time.</p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-semibold text-slate-900">Could not reach the server</p>
+              <p className="mt-1 text-xs text-slate-500">Your data is safe. Please check your internet connection and try again.</p>
+              <button
+                type="button"
+                onClick={() => refreshMongoData()}
+                className="mt-4 px-4 py-2 rounded-lg bg-[#23408e] hover:bg-[#1b3170] text-white text-sm font-semibold cursor-pointer"
+              >
+                Try again
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   // If user is not logged in, directly redirect to Login Page
   if (!isLoggedIn) {

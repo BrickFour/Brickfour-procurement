@@ -103,19 +103,34 @@ function clearLegacyLocalData() {
   }
 }
 
+/** When the server cannot be reached: no sample data is ever shown (only the fixed logins are kept) */
 function buildFallbackState(): MongoAppState {
   const state: any = {};
-  for (const cfg of COLLECTIONS) state[cfg.stateKey] = cfg.initial;
+  for (const cfg of COLLECTIONS) state[cfg.stateKey] = cfg.stateKey === 'users' ? INITIAL_USERS : [];
   return state as MongoAppState;
+}
+
+/** Reads all data; retried a few times because the hosted server can be slow to start after being idle */
+async function fetchAllData(): Promise<any> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      // no-store: always the current database, never a copy cached by the browser
+      const res = await fetch('/api/db/load', { cache: 'no-store' });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json.data) return json;
+      lastError = new Error(json?.error || `HTTP error! status: ${res.status}`);
+    } catch (err) {
+      lastError = err;
+    }
+    if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 1500));
+  }
+  throw lastError;
 }
 
 export async function loadAppStateFromMongo(): Promise<{ state: MongoAppState; isLiveMongo: boolean; error?: string }> {
   try {
-    const res = await fetch('/api/db/load');
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json?.success || !json.data) {
-      throw new Error(json?.error || `HTTP error! status: ${res.status}`);
-    }
+    const json = await fetchAllData();
 
     const data = json.data as Record<string, any[]>;
     const seeded = Boolean(json.seeded);
@@ -130,7 +145,8 @@ export async function loadAppStateFromMongo(): Promise<{ state: MongoAppState; i
       if (dbDocs.length === 0 && !seeded) {
         const legacy = readLegacyLocalData(cfg);
         if (legacy) migratedFromLocal = true;
-        state[cfg.stateKey] = legacy || cfg.initial;
+        // A brand-new database starts with the fixed logins only (no sample projects / materials / vendors)
+        state[cfg.stateKey] = legacy || (cfg.stateKey === 'users' ? cfg.initial : []);
       } else {
         state[cfg.stateKey] = dbDocs;
       }
