@@ -11,8 +11,15 @@ import {
   CartesianGrid,
   Tooltip,
   Legend,
+  LabelList,
 } from 'recharts';
 import { BarChart3, TrendingUp, DollarSign } from 'lucide-react';
+import { MATERIAL_CATEGORIES, categoryCodeOf, categoryByName, isLowStock } from '../lib/materialCatalog';
+import { resolveMaterialCode } from '../lib/materialCodes';
+
+/** Rs. in Indian units for axes and labels: 1250 -> 1.3K, 245000 -> 2.45 L, 32500000 -> 3.25 Cr */
+const compactRs = (n: number) =>
+  n >= 1e7 ? `Rs. ${(n / 1e7).toFixed(2).replace(/\.?0+$/, '')} Cr` : n >= 1e5 ? `Rs. ${(n / 1e5).toFixed(2).replace(/\.?0+$/, '')} L` : n >= 1e3 ? `Rs. ${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K` : `Rs. ${Math.round(n)}`;
 
 interface StockAnalyticsProps {
   materials: Material[];
@@ -36,42 +43,48 @@ export default function StockAnalytics({ materials, transactions, selectedProjec
       : transactions.filter((t) => t.projectId === selectedProjectId);
   }, [transactions, selectedProjectId]);
 
-  // 1. Stock Levels vs Safe Thresholds Chart Data
+  // 1. Stock vs minimum level: only materials that have stock or a minimum set (a new project has 493 materials
+  // at 0), the ones closest to running out first, at most 12 so every bar stays readable
   const stockComparisonData = useMemo(() => {
-    return filteredMaterials.map((mat) => ({
-      name: mat.name.length > 15 ? `${mat.name.slice(0, 15)}...` : mat.name,
-      'Current Qty': mat.currentStock,
-      'Min Threshold': mat.minThreshold,
-      unit: mat.unit,
-    }));
+    return filteredMaterials
+      .filter((m) => m.currentStock > 0 || m.minThreshold > 0)
+      .map((m) => ({
+        code: resolveMaterialCode(m),
+        fullName: m.name,
+        'Current Qty': m.currentStock,
+        'Min Threshold': m.minThreshold,
+        unit: m.unit,
+        cover: m.minThreshold > 0 ? m.currentStock / m.minThreshold : Number.POSITIVE_INFINITY,
+      }))
+      .sort((x, y) => x.cover - y.cover || y['Current Qty'] - x['Current Qty'])
+      .slice(0, 12);
   }, [filteredMaterials]);
 
-  // 2. Category-wise Capital Allocation Data
+  // 2. Capital tied up per main category (client's 11 categories): value = (stock + quantity already used) x rate.
+  // Materials added by hand with another category are grouped under "Other" (shown only when it has value).
   const categoryCapitalData = useMemo(() => {
-    const caps: Record<string, number> = {
-      Structural: 0,
-      Masonry: 0,
-      Finishing: 0,
-      Plumbing: 0,
-      Electrical: 0,
-      Others: 0,
-    };
-
-    filteredMaterials.forEach((mat) => {
-      const catKey = mat.category || 'Others';
-      const consumedQty = filteredTransactions
-        .filter((t) => t.materialId === mat.id && t.type === 'consumption')
-        .reduce((sum, t) => sum + t.quantity, 0);
-      const effectiveTotalStock = mat.currentStock + consumedQty;
-      caps[catKey] = (caps[catKey] || 0) + effectiveTotalStock * mat.unitCost;
-    });
-
-    return Object.keys(caps).map((cat) => ({
-      name: cat,
-      Value: Number((caps[cat] || 0).toFixed(2)),
-    }));
-  }, [filteredMaterials]);
-
+    const consumed = new Map<string, number>();
+    for (const t of filteredTransactions) if (t.type === 'consumption') consumed.set(t.materialId, (consumed.get(t.materialId) || 0) + t.quantity);
+    const rows = new Map<string, { code: string; name: string; value: number; withStock: number; materials: number }>(
+      MATERIAL_CATEGORIES.map((c) => [c.code, { code: c.code, name: c.name, value: 0, withStock: 0, materials: 0 }])
+    );
+    const other = { code: 'OTH', name: 'Other (added by hand)', value: 0, withStock: 0, materials: 0 };
+    for (const m of filteredMaterials) {
+      const code = categoryCodeOf(m.materialCode) || categoryByName(m.category)?.code || '';
+      const row = rows.get(code) || other;
+      const value = (m.currentStock + (consumed.get(m.id) || 0)) * (m.unitCost || 0);
+      row.value += value;
+      row.materials += 1;
+      if (value > 0) row.withStock += 1;
+    }
+    const list = [...rows.values(), ...(other.value > 0 ? [other] : [])];
+    const total = list.reduce((s, r) => s + r.value, 0);
+    return list
+      .map((r) => ({ ...r, value: Math.round(r.value), share: total > 0 ? (r.value / total) * 100 : 0 }))
+      .sort((x, y) => y.value - x.value || x.code.localeCompare(y.code));
+  }, [filteredMaterials, filteredTransactions]);
+  const capitalTotal = categoryCapitalData.reduce((s, c) => s + c.value, 0);
+  const topCategory = categoryCapitalData[0];
   // 3. Multi-timeframe Material Flow Trend Data
   const movementTrendData = useMemo(() => {
     const now = new Date();
@@ -207,9 +220,9 @@ export default function StockAnalytics({ materials, transactions, selectedProjec
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           { label: 'Materials Tracked', value: filteredMaterials.length.toLocaleString('en-IN'), hint: 'In the selected scope', cls: 'text-slate-900' },
-          { label: 'Below Safety Level', value: filteredMaterials.filter((m) => m.currentStock <= m.minThreshold).length.toLocaleString('en-IN'), hint: 'At or below minimum', cls: 'text-rose-700' },
+          { label: 'Below Safety Level', value: filteredMaterials.filter(isLowStock).length.toLocaleString('en-IN'), hint: 'At or below minimum', cls: 'text-rose-700' },
           { label: 'Stock Movements', value: filteredTransactions.length.toLocaleString('en-IN'), hint: 'Additions + consumption logged', cls: 'text-slate-900' },
-          { label: 'Capital On-Site', value: `Rs. ${Math.round(categoryCapitalData.reduce((s, c) => s + (Number(c.Value) || 0), 0)).toLocaleString('en-IN')}`, hint: 'Across all categories', cls: 'text-slate-900' },
+          { label: 'Capital On-Site', value: `Rs. ${capitalTotal.toLocaleString('en-IN')}`, hint: 'Across all categories', cls: 'text-slate-900' },
         ].map((k) => (
           <div key={k.label} className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm min-w-0">
             <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">{k.label}</span>
@@ -227,28 +240,40 @@ export default function StockAnalytics({ materials, transactions, selectedProjec
             <BarChart3 size={16} className="text-[#23408e]" /> Current Stock Levels vs. Safety Thresholds
           </h3>
           <p className="text-xs text-slate-500 mt-1">
-            Ensure resources stay above the recommended minimum safe reserve.
+            The {stockComparisonData.length || ''} materials closest to their minimum level. Hover a bar for the material name.
           </p>
         </div>
 
         <div className="h-64 w-full text-xs">
           {stockComparisonData.length === 0 ? (
-            <div className="h-full flex items-center justify-center text-slate-400">
-              No material data available to display charts.
+            <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 gap-1 px-6">
+              <span className="font-semibold text-slate-700">No stock recorded yet</span>
+              <span>Bars appear once stock or a minimum level is entered for a material.</span>
             </div>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={stockComparisonData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="name" stroke="#64748b" fontSize={10} tickLine={false} />
-                <YAxis stroke="#64748b" fontSize={10} tickLine={false} />
+              <BarChart data={stockComparisonData} margin={{ top: 10, right: 10, left: -12, bottom: 0 }} barGap={2}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
+                <XAxis dataKey="code" stroke="#94a3b8" tick={{ fill: '#475569', fontSize: 10 }} tickLine={false} interval={0} angle={-35} textAnchor="end" height={46} />
+                <YAxis stroke="#94a3b8" tick={{ fill: '#475569', fontSize: 10 }} tickLine={false} />
                 <Tooltip
-                  contentStyle={{ backgroundColor: '#ffffff', borderRadius: '8px', color: '#0f172a', border: '1px solid #cbd5e1' }}
-                  labelStyle={{ fontWeight: 'bold', color: '#0f172a' }}
+                  cursor={{ fill: '#f1f5f9' }}
+                  content={({ active, payload }) => {
+                    const d: any = active && payload?.[0]?.payload;
+                    if (!d) return null;
+                    return (
+                      <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-lg text-xs max-w-[240px]">
+                        <p className="font-semibold text-slate-900">{d.fullName}</p>
+                        <p className="text-slate-500 mb-1">#{d.code}</p>
+                        <p className="text-slate-700">In stock: <strong>{d['Current Qty'].toLocaleString('en-IN')} {d.unit}</strong></p>
+                        <p className="text-slate-700">Minimum: <strong>{d['Min Threshold'] ? `${d['Min Threshold'].toLocaleString('en-IN')} ${d.unit}` : 'not set'}</strong></p>
+                      </div>
+                    );
+                  }}
                 />
                 <Legend iconSize={8} iconType="circle" />
-                <Bar dataKey="Current Qty" fill="#23408e" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Min Threshold" fill="#c9d6f2" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Current Qty" name="In stock" fill="#23408e" radius={[4, 4, 0, 0]} maxBarSize={22} />
+                <Bar dataKey="Min Threshold" name="Minimum level" fill="#9fb4e3" radius={[4, 4, 0, 0]} maxBarSize={22} />
               </BarChart>
             </ResponsiveContainer>
           )}
@@ -326,24 +351,88 @@ export default function StockAnalytics({ materials, transactions, selectedProjec
             <DollarSign size={16} className="text-[#23408e]" /> Capital Investment Split by Material Category (Rs.)
           </h3>
           <p className="text-xs text-slate-500 mt-1">
-            Total rupee value tied up in on-site material inventories categorized by role.
+            Material value (stock + quantity used, at purchase rates) per main category, largest first. Hover a bar for the full category name.
           </p>
         </div>
 
-        <div className="h-56 w-full text-xs">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={categoryCapitalData} layout="vertical" margin={{ top: 5, right: 20, left: 10, bottom: 5 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" horizontal={false} />
-              <XAxis type="number" stroke="#64748b" fontSize={10} tickLine={false} />
-              <YAxis dataKey="name" type="category" stroke="#64748b" fontSize={10} tickLine={false} width={80} />
-              <Tooltip
-                formatter={(value: any) => [`Rs. ${value.toLocaleString('en-IN')}`, 'Asset Value']}
-                contentStyle={{ backgroundColor: '#ffffff', borderRadius: '8px', color: '#0f172a', border: '1px solid #cbd5e1' }}
-              />
-              <Bar dataKey="Value" fill="#23408e" radius={[0, 4, 4, 0]} barSize={20} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        {capitalTotal === 0 ? (
+          <div className="h-40 flex flex-col items-center justify-center text-center text-xs text-slate-500 gap-1 px-6 rounded-lg border border-dashed border-slate-200">
+            <span className="font-semibold text-slate-700">No material value recorded yet</span>
+            <span>The split appears once stock is added with a purchase rate.</span>
+          </div>
+        ) : (
+          <>
+            {/* Headline: the dominant category, so a very large share is read in words, not only from bar length */}
+            {topCategory && (
+              <p className="mb-3 text-sm text-slate-700">
+                <strong className="text-slate-900">{topCategory.name}</strong> holds{' '}
+                <strong className="text-slate-900">{topCategory.share.toFixed(topCategory.share >= 10 ? 0 : 1)}%</strong> of the material value ({compactRs(topCategory.value)} of {compactRs(capitalTotal)}).
+              </p>
+            )}
+            <div className="w-full text-xs" style={{ height: Math.max(220, categoryCapitalData.length * 30 + 30) }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={categoryCapitalData} layout="vertical" margin={{ top: 0, right: 120, left: 0, bottom: 0 }} barCategoryGap={6}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" horizontal={false} />
+                  <XAxis type="number" stroke="#94a3b8" tick={{ fill: '#475569', fontSize: 10 }} tickLine={false} tickFormatter={(v: number) => compactRs(v)} />
+                  <YAxis dataKey="code" type="category" stroke="#94a3b8" tick={{ fill: '#334155', fontSize: 11, fontWeight: 600 }} tickLine={false} width={44} interval={0} />
+                  <Tooltip
+                    cursor={{ fill: '#f1f5f9' }}
+                    content={({ active, payload }) => {
+                      const d: any = active && payload?.[0]?.payload;
+                      if (!d) return null;
+                      return (
+                        <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-lg text-xs max-w-[260px]">
+                          <p className="font-semibold text-slate-900">{d.name}</p>
+                          <p className="text-slate-500 mb-1">Code {d.code}</p>
+                          <p className="text-slate-700">Value: <strong>Rs. {d.value.toLocaleString('en-IN')}</strong></p>
+                          <p className="text-slate-700">Share: <strong>{d.share.toFixed(1)}%</strong></p>
+                          <p className="text-slate-700">Materials with stock: <strong>{d.withStock} of {d.materials}</strong></p>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Bar dataKey="value" name="Material value" fill="#23408e" radius={[0, 4, 4, 0]} maxBarSize={18} minPointSize={2}>
+                    {/* Value + share at the end of every bar, so small categories stay readable next to a dominant one */}
+                    <LabelList
+                      dataKey="value"
+                      position="right"
+                      content={(p: any) => {
+                        const d = categoryCapitalData[p.index];
+                        if (!d) return null;
+                        return (
+                          <text x={p.x + p.width + 6} y={p.y + p.height / 2} dominantBaseline="central" fontSize={11} fill={d.value ? '#334155' : '#94a3b8'}>
+                            {d.value ? `${compactRs(d.value)} · ${d.share >= 1 ? d.share.toFixed(0) : d.share.toFixed(1)}%` : 'Rs. 0'}
+                          </text>
+                        );
+                      }}
+                    />
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            {/* Table view: codes, full names and values (accessible alternative to the chart) */}
+            <details className="mt-3 text-xs">
+              <summary className="cursor-pointer font-semibold text-[#23408e] hover:underline w-fit">Show as table</summary>
+              <div className="mt-2 overflow-x-auto rounded-lg border border-slate-200">
+                <table className="w-full text-left">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr><th className="px-3 py-2">Code</th><th className="px-3 py-2">Main category</th><th className="px-3 py-2 text-right">Value (Rs.)</th><th className="px-3 py-2 text-right">Share</th></tr>
+                  </thead>
+                  <tbody>
+                    {categoryCapitalData.map((d) => (
+                      <tr key={d.code} className="border-t border-slate-100">
+                        <td className="px-3 py-1.5 font-semibold text-slate-800">{d.code}</td>
+                        <td className="px-3 py-1.5 text-slate-700">{d.name}</td>
+                        <td className="px-3 py-1.5 text-right text-slate-900">{d.value.toLocaleString('en-IN')}</td>
+                        <td className="px-3 py-1.5 text-right text-slate-700">{d.share.toFixed(1)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </>
+        )}
       </div>
     </div>
     </div>
