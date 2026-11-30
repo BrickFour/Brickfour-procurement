@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { Material, InventoryTransaction, User, ContractorRecord } from '../types';
 import { Package, AlertTriangle, TrendingDown, Bell, ChevronRight } from 'lucide-react';
 import { motion } from 'motion/react';
+import { isLowStock, isReorderSoon } from '../lib/materialCatalog';
 
 interface StatsGridProps {
   materials: Material[];
@@ -60,13 +61,12 @@ export default function StatsGrid({
     // Combined Project Estimation Cost = Materials Valuation + Procurement & Contracts Total Amount
     const totalProjectCost = materialsValuation + contractorsValuation;
 
-    // Count low stock items (<= safety score)
-    const lowStockItems = filteredMaterials.filter(mat => mat.currentStock <= mat.minThreshold);
+    // Low stock / reorder: same rule as the Procurements list (only materials with a minimum level set;
+    // a new catalogue material with stock 0 and no minimum is not an alert)
+    const lowStockItems = filteredMaterials.filter(isLowStock);
 
     // Count reorder items (below 2x of safety score and above safety score)
-    const reorderItems = filteredMaterials.filter(
-      mat => mat.currentStock > mat.minThreshold && mat.currentStock <= (mat.minThreshold * 2)
-    );
+    const reorderItems = filteredMaterials.filter(isReorderSoon);
 
     // Count today's transactions
     const todayStr = new Date().toISOString().split('T')[0];
@@ -128,7 +128,7 @@ export default function StatsGrid({
       id: 'stat-active',
       title: 'Tracked Resources',
       value: stats.activeMaterialsCount.toString(),
-      subtitle: 'Unique material categories',
+      subtitle: 'Materials in the catalogue',
       icon: Package,
       tone: 'brand',
     },

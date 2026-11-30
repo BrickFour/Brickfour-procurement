@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { downloadCsv, printReport, fileSafe, todayIso, inr } from '../lib/exportUtils';
 import { Material, InventoryTransaction, Project, User } from '../types';
 import {
@@ -14,6 +14,7 @@ import {
   Layers,
   ChevronDown,
   ChevronRight,
+  ChevronLeft,
   TrendingUp,
   AlertCircle,
   Download,
@@ -67,7 +68,9 @@ export default function MaterialCodeSummary({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [sortBy, setSortBy] = useState<'code' | 'invested' | 'stockValue' | 'variants' | 'quantity'>('code');
-  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
+  // Table only, 10 codes per page (493 codes render quickly and stay readable)
+  const PAGE_SIZE = 10;
+  const [page, setPage] = useState(1);
   const [expandedCodes, setExpandedCodes] = useState<Record<string, boolean>>({});
 
   // Rate graph modal
@@ -150,6 +153,21 @@ export default function MaterialCodeSummary({
 
     return list;
   }, [allGroups, searchQuery, selectedCategory, sortBy]);
+
+  // Pagination: back to page 1 whenever the search, filter, sort or site changes
+  const pageCount = Math.max(1, Math.ceil(codeGroups.length / PAGE_SIZE));
+  useEffect(() => setPage(1), [searchQuery, selectedCategory, sortBy, selectedProjectId]);
+  const currentPage = Math.min(page, pageCount);
+  const pagedGroups = useMemo(() => codeGroups.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [codeGroups, currentPage]);
+  /** Page buttons: first, last and the pages around the current one, with gaps ("…") */
+  const pageButtons = useMemo(() => {
+    const out: (number | '…')[] = [];
+    for (let p = 1; p <= pageCount; p++) {
+      if (p === 1 || p === pageCount || Math.abs(p - currentPage) <= 1) out.push(p);
+      else if (out[out.length - 1] !== '…') out.push('…');
+    }
+    return out;
+  }, [pageCount, currentPage]);
 
   // Overall Statistics across visible groups
   const overallStats = useMemo(() => {
@@ -381,27 +399,13 @@ export default function MaterialCodeSummary({
               onChange={(e: any) => setSortBy(e.target.value)}
               className="bg-white border border-slate-300 text-slate-800 text-sm rounded-lg px-3 py-1.5 focus:outline-hidden focus:border-[#23408e] focus:ring-1 focus:ring-[#23408e]/20 cursor-pointer"
             >
-              <option value="code">Code (001, 002...)</option>
+              <option value="code">Code (CIV-0001, CIV-0002...)</option>
               <option value="invested">Highest Invested Price</option>
               <option value="stockValue">Highest Current Valuation</option>
               <option value="variants">Most Variants Count</option>
               <option value="quantity">Highest Current Stock</option>
             </select>
 
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200">
-              {(['cards', 'table'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  id={mode === 'cards' ? 'btn-view-cards' : 'btn-view-table'}
-                  onClick={() => setViewMode(mode)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
-                    viewMode === mode ? 'bg-[#23408e] text-white' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {mode === 'cards' ? 'Cards View' : 'Table View'}
-                </button>
-              ))}
-            </div>
           </div>
         </div>
 
@@ -440,243 +444,10 @@ export default function MaterialCodeSummary({
             <RefreshCw size={13} /> Reset search filters
           </button>
         </div>
-      ) : viewMode === 'cards' ? (
-        /* ================= CARDS VIEW ================= */
-        <div className="space-y-4" id="code-groups-cards-list">
-          {codeGroups.map((group) => {
-            const isExpanded = !!expandedCodes[group.code];
-
-            return (
-              <div
-                key={group.code}
-                id={`code-card-${group.code}`}
-                className="bg-white rounded-xl border border-slate-200 shadow-sm hover:border-[#c9d6f2] transition-colors overflow-hidden"
-              >
-                {/* Group Card Header */}
-                <div
-                  onClick={() => toggleExpand(group.code)}
-                  className="p-5 bg-white hover:bg-[#f5f8fd] transition-colors cursor-pointer border-b border-slate-100"
-                >
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                    {/* Left: Code badge and title */}
-                    <div className="flex items-start sm:items-center gap-3.5">
-                      <div className="w-12 h-12 rounded-lg bg-[#23408e] text-white flex flex-col items-center justify-center font-bold shrink-0">
-                        <span className="text-[9px] text-blue-100 uppercase tracking-widest font-semibold">CODE</span>
-                        <span className="text-base leading-none tracking-tight">{group.code}</span>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="text-base font-bold text-slate-900">
-                            {group.groupName}
-                          </h3>
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] font-semibold bg-slate-100 text-slate-700 border-slate-200">
-                            {group.category}
-                          </span>
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] font-semibold bg-[#eaf0fb] text-[#23408e] border-[#c9d6f2]">
-                            {group.totalVariantsCount} {group.totalVariantsCount === 1 ? 'Material Variant' : 'Material Variants'}
-                          </span>
-                          {group.isLowStock && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-red-100 text-red-800 border border-red-200 text-[10px] font-black rounded-md animate-pulse">
-                              <AlertCircle size={10} />
-                              {group.lowStockCount} Low Stock Alert
-                            </span>
-                          )}
-                        </div>
-
-                        {/* List of sample variant tags */}
-                        <div className="flex items-center gap-1.5 flex-wrap mt-2">
-                          <span className="text-[11px] text-slate-500 font-bold">Includes:</span>
-                          {group.uniqueVariantNames.map((name) => (
-                            <span
-                              key={name}
-                              className="text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 px-2 py-0.5 rounded-md"
-                            >
-                              {name}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Right: Key Figures & Toggle Arrow */}
-                    <div className="flex items-center gap-4 sm:gap-6 shrink-0 justify-between lg:justify-end pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-100">
-                      {/* Available Stock */}
-                      <div className="text-left sm:text-right">
-                        <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                          Current Stock
-                        </div>
-                        <div className="text-sm sm:text-base font-black text-slate-950">
-                          {group.unitSummaryText}
-                        </div>
-                        <div className="text-[11px] font-bold text-amber-800">
-                          Valuation: ₹{Math.round(group.currentStockValuation).toLocaleString('en-IN')}
-                        </div>
-                      </div>
-
-                      {/* Total Price Invested */}
-                      <div className="text-right">
-                        <div className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider">
-                          Total Price Invested
-                        </div>
-                        <div className="text-base sm:text-lg font-black text-emerald-950">
-                          ₹ {Math.round(group.totalInvestedAmount).toLocaleString('en-IN')}
-                        </div>
-                        <div className="text-[10px] font-bold text-slate-500">
-                          Avg: ₹{group.averageUnitCost}/{group.primaryUnit}
-                        </div>
-                      </div>
-
-                      {/* Expand Chevron Icon */}
-                      <div className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 hover:bg-slate-200 transition-all shrink-0">
-                        {isExpanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Expanded Detailed Breakdown for this Code Group */}
-                <AnimatePresence>
-                  {isExpanded && (
-                    <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: 'auto' }}
-                      exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.2 }}
-                      className="p-5 sm:p-6 bg-white space-y-5"
-                    >
-                      {/* Sub-Header with Action bar */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-                        <div>
-                          <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
-                            <Layers size={14} className="text-slate-600" />
-                            All Materials Sharing Code [{group.code}] ({group.materials.length} Site Records)
-                          </h4>
-                          <p className="text-[11px] text-slate-500 font-medium">
-                            Individual material variations, site stock levels, current valuations, and rates.
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            id={`btn-view-ledger-${group.code}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setViewCodeLedgerGroup(group);
-                            }}
-                            className="px-3 py-1.5 bg-[#23408e] hover:bg-[#1b3170] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1"
-                          >
-                            <Eye size={12} /> View Code #{group.code} Ledger Activity
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Materials Table within this Code Group */}
-                      <div className="border border-slate-200 rounded-xl overflow-x-auto">
-                        <table className="w-full text-left text-xs border-collapse">
-                          <thead className="bg-[#23408e] text-white font-semibold text-[11px] uppercase tracking-wide">
-                            <tr>
-                              <th className="px-4 py-2.5">MATERIAL VARIANT</th>
-                              <th className="px-3 py-2.5">SITE LOCATION</th>
-                              <th className="px-3 py-2.5 text-right">CURRENT STOCK</th>
-                              <th className="px-3 py-2.5 text-right">SAFETY MIN.</th>
-                              <th className="px-3 py-2.5 text-right">RATE (RS.)</th>
-                              <th className="px-3 py-2.5 text-right">VALUATION (RS.)</th>
-                              <th className="px-3 py-2.5 text-right">INVESTED PRICE (RS.)</th>
-                              <th className="px-3 py-2.5 text-center">RATE GRAPH</th>
-                              <th className="px-4 py-2.5 text-center">CODE ACTION</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100 font-medium">
-                            {group.materials.map((mat) => {
-                              const isLow = mat.minThreshold > 0 && mat.currentStock <= mat.minThreshold;
-                              const stockVal = (mat.currentStock || 0) * (mat.unitCost || 0);
-                              const invested = mat.totalPrice && mat.totalPrice > 0 ? mat.totalPrice : stockVal;
-
-                              return (
-                                <tr
-                                  key={mat.id}
-                                  className={`hover:bg-slate-50/80 transition-colors ${
-                                    isLow ? 'bg-red-50/50 text-red-950 font-semibold' : ''
-                                  }`}
-                                >
-                                  <td className="px-4 py-3">
-                                    <div className="flex flex-col">
-                                      <span className="font-extrabold text-slate-950">{mat.name}</span>
-                                      <span className="text-[10px] text-slate-500">{mat.category}</span>
-                                    </div>
-                                  </td>
-
-                                  <td className="px-3 py-3 font-semibold text-slate-600 whitespace-nowrap">
-                                    📍 {getProjectName(mat.projectId)}
-                                  </td>
-
-                                  <td className="px-3 py-3 text-right whitespace-nowrap">
-                                    <span className={`font-bold ${isLow ? 'text-red-700' : 'text-slate-950'}`}>
-                                      {mat.currentStock.toLocaleString('en-IN')}
-                                    </span>{' '}
-                                    <span className="text-slate-500 text-[10px]">{mat.unit}</span>
-                                    {isLow && (
-                                      <span className="ml-1.5 px-1.5 py-0.2 text-[9px] bg-red-200 text-red-900 font-black rounded-sm">
-                                        LOW
-                                      </span>
-                                    )}
-                                  </td>
-
-                                  <td className="px-3 py-3 text-right text-slate-600 font-semibold">
-                                    {mat.minThreshold} {mat.unit}
-                                  </td>
-
-                                  <td className="px-3 py-3 text-right font-black text-slate-950">
-                                    ₹ {mat.unitCost.toLocaleString('en-IN')}
-                                  </td>
-
-                                  <td className="px-3 py-3 text-right font-black text-amber-900">
-                                    ₹ {Math.round(stockVal).toLocaleString('en-IN')}
-                                  </td>
-
-                                  <td className="px-3 py-3 text-right font-black text-emerald-900">
-                                    ₹ {Math.round(invested).toLocaleString('en-IN')}
-                                  </td>
-
-                                  <td className="px-3 py-3 text-center whitespace-nowrap">
-                                    <button
-                                      onClick={() => setSelectedMaterialForGraph(mat)}
-                                      className="px-2.5 py-1 bg-white hover:bg-[#f5f8fd] border border-[#23408e] text-[#23408e] font-semibold text-[11px] rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1"
-                                      title="View rate fluctuation graph"
-                                    >
-                                      <TrendingUp size={11} className="text-amber-700" />
-                                      Graph
-                                    </button>
-                                  </td>
-
-                                  <td className="px-4 py-3 text-center whitespace-nowrap">
-                                    <button
-                                      id={`btn-edit-code-${mat.id}`}
-                                      onClick={() => handleOpenEditCode(mat)}
-                                      className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-extrabold text-[10px] rounded-lg transition-all cursor-pointer inline-flex items-center gap-1 border border-slate-300"
-                                      title="Edit material code or reassign"
-                                    >
-                                      <Edit3 size={11} />
-                                      Edit Code
-                                    </button>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            );
-          })}
-        </div>
       ) : (
         /* ================= TABLE VIEW ================= */
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-auto max-h-[calc(100vh-260px)] min-h-[400px] w-full" id="code-summary-table-wrapper">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden w-full">
+        <div className="overflow-x-auto w-full" id="code-summary-table-wrapper">
           <table className="w-full min-w-[1000px] text-left border-collapse" id="code-summary-table">
             <thead className="sticky top-0 z-20 bg-[#23408e] text-white text-xs font-semibold uppercase tracking-wide">
               <tr>
@@ -692,7 +463,7 @@ export default function MaterialCodeSummary({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-xs font-medium">
-              {codeGroups.map((group, index) => {
+              {pagedGroups.map((group, index) => {
                 return (
                   <tr
                     key={group.code}
@@ -728,7 +499,7 @@ export default function MaterialCodeSummary({
                     {/* Variants Count */}
                     <td className="px-4 py-3.5 text-center">
                       <span className="inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] font-semibold bg-[#eaf0fb] text-[#23408e] border-[#c9d6f2]">
-                        {group.totalVariantsCount} types
+                        {group.totalVariantsCount} {group.totalVariantsCount === 1 ? 'type' : 'types'}
                       </span>
                     </td>
 
@@ -754,19 +525,83 @@ export default function MaterialCodeSummary({
 
                     {/* Actions */}
                     <td className="px-4 py-3.5 text-center whitespace-nowrap">
-                      <button
-                        onClick={() => setViewCodeLedgerGroup(group)}
-                        className="px-2.5 py-1 bg-[#23408e] hover:bg-[#1b3170] text-white text-[11px] font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1"
-                        title="View Ledger Movements for this Code"
-                      >
-                        <Eye size={11} /> Activity
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          onClick={() => setViewCodeLedgerGroup(group)}
+                          className="px-2.5 py-1 bg-[#23408e] hover:bg-[#1b3170] text-white text-[11px] font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1"
+                          title="View ledger movements for this code"
+                        >
+                          <Eye size={11} /> Activity
+                        </button>
+                        <button
+                          onClick={() => setSelectedMaterialForGraph(group.materials[0])}
+                          className="px-2.5 py-1 border border-[#23408e] text-[#23408e] bg-white hover:bg-[#f5f8fd] text-[11px] font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1"
+                          title="View the rate graph"
+                          aria-label={`Rate graph for ${group.groupName}`}
+                        >
+                          <TrendingUp size={11} /> Rate
+                        </button>
+                        <button
+                          onClick={() => handleOpenEditCode(group.materials[0])}
+                          className="px-2.5 py-1 border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 text-[11px] font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1"
+                          title="Assign or change the material code"
+                          aria-label={`Edit code of ${group.groupName}`}
+                        >
+                          <Edit3 size={11} /> Edit Code
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
+        </div>
+
+        {/* Pagination: 10 codes per page */}
+        <nav aria-label="Material code pages" className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 border-t border-slate-200 bg-white">
+          <p className="text-xs text-slate-600">
+            Showing <strong className="text-slate-900">{(currentPage - 1) * PAGE_SIZE + 1}–{Math.min(currentPage * PAGE_SIZE, codeGroups.length)}</strong> of{' '}
+            <strong className="text-slate-900">{codeGroups.length}</strong> codes
+          </p>
+          <div className="flex items-center gap-1 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setPage(currentPage - 1)}
+              disabled={currentPage === 1}
+              aria-label="Previous page"
+              className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <ChevronLeft size={14} /> Prev
+            </button>
+            {pageButtons.map((p, i) =>
+              p === '…' ? (
+                <span key={`gap-${i}`} className="px-1.5 text-xs text-slate-400" aria-hidden="true">…</span>
+              ) : (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPage(p)}
+                  aria-current={p === currentPage ? 'page' : undefined}
+                  className={`h-8 min-w-8 px-2 rounded-lg text-xs font-semibold cursor-pointer border ${
+                    p === currentPage ? 'bg-[#23408e] border-[#23408e] text-white' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {p}
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              onClick={() => setPage(currentPage + 1)}
+              disabled={currentPage === pageCount}
+              aria-label="Next page"
+              className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Next <ChevronRight size={14} />
+            </button>
+          </div>
+        </nav>
         </div>
       )}
 
