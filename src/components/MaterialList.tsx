@@ -573,16 +573,7 @@ export default function MaterialList({
                             <span className="shrink-0 mt-0.5 px-1.5 py-0.5 bg-[#eaf0fb] text-[#23408e] border border-[#c9d6f2] font-mono font-semibold text-[10px] rounded">
                               #{resolveMaterialCode(mat)}
                             </span>
-                            <span className="min-w-0">
-                              <span className="block font-semibold text-slate-900 leading-snug">{mat.name}</span>
-                              {(mat.materialGroup && mat.materialGroup !== mat.category) || mat.unit ? (
-                                <span className="block text-[11px] text-slate-500 mt-0.5">
-                                  {[mat.materialGroup && mat.materialGroup !== mat.category ? mat.materialGroup : '', mat.unit ? `Unit: ${mat.unit}` : '', mat.hsnCode ? `HSN ${mat.hsnCode}` : '']
-                                    .filter(Boolean)
-                                    .join(' • ')}
-                                </span>
-                              ) : null}
-                            </span>
+                            <span className="font-semibold text-slate-900 leading-snug">{mat.name}</span>
                           </div>
                         </td>
 
