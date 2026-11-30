@@ -757,12 +757,10 @@ export default function VendorQuotePortal() {
             <>
               <X size={36} className="mx-auto text-slate-400" />
               <h2 className="mt-3 text-lg font-semibold text-slate-900">You declined to quote</h2>
-              <p className="mt-1 text-sm text-slate-600">Your response was recorded on {result.at}. Thank you for letting us know.</p>
-              {!closed && (
-                <button type="button" onClick={() => setResult(null)} className="mt-5 px-4 py-2 rounded-lg border border-slate-300 text-sm font-medium text-slate-800 hover:bg-slate-50 cursor-pointer">
-                  Submit a quotation instead
-                </button>
-              )}
+              <p className="mt-1 text-sm text-slate-600">Your response was recorded{result.at ? ` on ${result.at}` : ''}. Thank you for letting us know.</p>
+              <p className="mt-3 text-sm text-slate-500">
+                A quotation cannot be submitted for this enquiry after declining. If you want to quote, please contact the procurement team.
+              </p>
             </>
           )}
         </section>
@@ -1004,6 +1002,9 @@ export default function VendorQuotePortal() {
                 <textarea id="vq-declineReason" rows={2} maxLength={500} value={declineReason} onChange={(e) => setDeclineReason(e.target.value)}
                   placeholder="e.g. Material not available in this period"
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm focus:outline-hidden focus:ring-2 focus:ring-[#13294b]/30" />
+                <p className="text-xs text-slate-600">
+                  Declining is final: you will not be able to submit a quotation for this enquiry afterwards.
+                </p>
                 <div className="flex gap-2 justify-end">
                   <button type="button" onClick={() => setDeclineOpen(false)} className="px-4 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-100 cursor-pointer">
                     Cancel

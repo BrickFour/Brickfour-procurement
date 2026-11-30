@@ -872,7 +872,7 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
     try {
       const body = req.body || {};
       const { db, pr, vendor } = await resolveVendorInvite(body.pr, body.v, body.t);
-      if (await quoteAlreadyShared(db, pr.id, vendor.id)) throw new HttpError(409, ALREADY_SHARED);
+      await assertCanRespond(db, pr.id, vendor.id);
       const reason = closedReason(pr);
       if (reason) throw new HttpError(409, reason);
       const method = String(body.method || '');
@@ -970,10 +970,18 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
   const QUOTE_SUBMISSIONS = 'quote_submissions';
   const ALREADY_SHARED = 'You have already shared your quotation for this enquiry. A quotation can be shared only once.';
   const claimKey = (prId: string, vendorId: string) => `${prId}|${vendorId}`;
+  const ALREADY_DECLINED = 'You declined this enquiry, so a quotation can no longer be submitted. Please contact the procurement team if you want to quote.';
+  const hasDeclined = async (db: Db, prId: string, vendorId: string): Promise<boolean> =>
+    Boolean(await db.collection('vendor_quotations').findOne({ prId, vendorId, status: 'Declined' }, { projection: { _id: 1 } }));
   const quoteAlreadyShared = async (db: Db, prId: string, vendorId: string): Promise<boolean> => {
     const existing: any = await db.collection('vendor_quotations').findOne({ prId, vendorId }, { projection: { _id: 0, status: 1 } });
     if (existing && existing.status !== 'Declined') return true;
     return Boolean(await db.collection(QUOTE_SUBMISSIONS).findOne({ _id: claimKey(prId, vendorId) as any }));
+  };
+  /** A vendor answers an enquiry once: a quotation or a decline. Both are final. */
+  const assertCanRespond = async (db: Db, prId: string, vendorId: string) => {
+    if (await quoteAlreadyShared(db, prId, vendorId)) throw new HttpError(409, ALREADY_SHARED);
+    if (await hasDeclined(db, prId, vendorId)) throw new HttpError(409, ALREADY_DECLINED);
   };
 
   // Vendor submits their quotation (once): the 10 key figures are mandatory, remarks optional
@@ -982,7 +990,7 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
     try {
       const body = req.body || {};
       const { db, pr, vendor } = await resolveVendorInvite(body.pr, body.v, body.t);
-      if (await quoteAlreadyShared(db, pr.id, vendor.id)) throw new HttpError(409, ALREADY_SHARED);
+      await assertCanRespond(db, pr.id, vendor.id);
       const reason = closedReason(pr);
       if (reason) throw new HttpError(409, reason);
 
@@ -1115,7 +1123,7 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
       const body = req.body || {};
       const { db, pr, vendor } = await resolveVendorInvite(body.pr, body.v, body.t);
       // A shared quotation cannot be withdrawn by declining (that would allow sharing a second one)
-      if (await quoteAlreadyShared(db, pr.id, vendor.id)) throw new HttpError(409, ALREADY_SHARED);
+      await assertCanRespond(db, pr.id, vendor.id);
       const reason = closedReason(pr);
       if (reason) throw new HttpError(409, reason);
       const declineReason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : '';

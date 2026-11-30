@@ -41,7 +41,10 @@ export const RATING_CRITERIA: { key: VendorCriterionScore['key']; label: string;
   { key: 'paymentTerms', label: 'Payment terms', weight: 5 },
 ];
 
-const creditScore = (days: number) => (days >= 45 ? 100 : days >= 30 ? 80 : days >= 15 ? 60 : days >= 7 ? 40 : 20);
+/** RFQ responsiveness score for declining to quote (a quotation = 100, no reply = 0) */
+export const DECLINE_SCORE = 20;
+
+const creditScore =(days: number) => (days >= 45 ? 100 : days >= 30 ? 80 : days >= 15 ? 60 : days >= 7 ? 40 : 20);
 
 export async function computeVendorPerformance(db: Db, timeZone: string): Promise<VendorPerformance[]> {
   const today = localIso(new Date(), timeZone);
@@ -59,6 +62,7 @@ export async function computeVendorPerformance(db: Db, timeZone: string): Promis
   const quotesByPr = new Map<string, any[]>();
   for (const q of quotes) if (valid(q)) quotesByPr.set(q.prId, [...(quotesByPr.get(q.prId) || []), q]);
   const respondedKeys = new Set(quotes.map((q: any) => `${q.prId}|${q.vendorId}`));
+  const declinedKeys = new Set(quotes.filter((q: any) => q.status === 'Declined').map((q: any) => `${q.prId}|${q.vendorId}`));
 
   return vendors.map((v: any) => {
     const vQuotes = quotes.filter((q: any) => q.vendorId === v.id && valid(q));
@@ -122,18 +126,29 @@ export async function computeVendorPerformance(db: Db, timeZone: string): Promis
     }
     const price = avg(priceScores);
 
-    // 5. Responsiveness: invitations answered (quote or decline); open RFQs are not counted against the vendor
+    // 5. Responsiveness: a quotation earns full marks, a decline only DECLINE_SCORE and no reply nothing.
+    //    A decline counts at once; an unanswered RFQ counts only once it is decided / past its deadline.
     let invited = 0;
     let answered = 0;
+    let declinedCount = 0;
+    const respScores: number[] = [];
     for (const pr of prs) {
-      if (!(pr.invitedVendorIds || []).includes(v.id)) continue;
-      const replied = respondedKeys.has(`${pr.id}|${v.id}`);
+      const key = `${pr.id}|${v.id}`;
+      const declined = declinedKeys.has(key);
+      if (!(pr.invitedVendorIds || []).includes(v.id) && !declined) continue;
+      const replied = respondedKeys.has(key);
       const decided = ['Pending Approval', 'Awarded', 'Closed'].includes(pr.status) || (pr.quoteDeadline && Date.parse(pr.quoteDeadline) < Date.now());
       if (!replied && !decided) continue;
       invited++;
-      if (replied) answered++;
+      if (declined) {
+        declinedCount++;
+        respScores.push(DECLINE_SCORE);
+      } else if (replied) {
+        answered++;
+        respScores.push(100);
+      } else respScores.push(0);
     }
-    const responsiveness = invited ? (answered / invited) * 100 : null;
+    const responsiveness = avg(respScores);
 
     // 6. Invoice accuracy: invoices matching the PO terms (within 0.5% or Rs. 1)
     const invoices = receipts.filter(({ r }) => Number(r.invoiceTotal) > 0);
@@ -168,7 +183,9 @@ export async function computeVendorPerformance(db: Db, timeZone: string): Promis
       },
       responsiveness: {
         score: responsiveness,
-        detail: invited ? `Answered ${answered} of ${invited} RFQs` : 'No closed RFQs yet',
+        detail: invited
+          ? `Quoted ${answered} of ${invited} RFQs${declinedCount ? `, declined ${declinedCount}` : ''}`
+          : 'No closed RFQs yet',
       },
       invoiceAccuracy: {
         score: invoiceAccuracy,

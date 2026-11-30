@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiError, safeText, userMessage, UserFacingError } from '../lib/userError';
 import {
   ProjectRequirement,
@@ -559,6 +559,16 @@ export default function OrderQueryComparisonCenter({
   const [view, setView] = useState<'requests' | 'rfqs' | 'approvals' | 'pos'>('rfqs');
   const [requestDecision, setRequestDecision] = useState<{ pr: ProjectRequirement; kind: 'approve' | 'reject' } | null>(null);
   const { byVendor: vendorPerf, refresh: refreshVendorPerf } = useVendorPerformance();
+  // A new quotation or decline changes the vendor ratings (responsiveness): recalculate them
+  const responseCount = quotes.length;
+  const declineCount = quotes.filter((q) => q.status === 'Declined').length;
+  const ratingInputsRef = useRef(`${responseCount}|${declineCount}`);
+  useEffect(() => {
+    const sig = `${responseCount}|${declineCount}`;
+    if (sig === ratingInputsRef.current) return;
+    ratingInputsRef.current = sig;
+    refreshVendorPerf();
+  }, [responseCount, declineCount, refreshVendorPerf]);
   const [approvalDialog, setApprovalDialog] = useState<{ pr: ProjectRequirement; quote: VendorQuotation } | null>(null);
   const [negotiateDialog, setNegotiateDialog] = useState<{ pr: ProjectRequirement; quote: VendorQuotation; peers: VendorQuotation[] } | null>(null);
   const [decision, setDecision] = useState<{ pr: ProjectRequirement; kind: 'approve' | 'reject' } | null>(null);

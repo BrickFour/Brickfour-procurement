@@ -1,4 +1,4 @@
-import { useState, useMemo, FormEvent, Fragment } from 'react';
+import { useState, useMemo, useRef, FormEvent, Fragment } from 'react';
 import { downloadCsv, printReport, fileSafe, todayIso, inr } from '../lib/exportUtils';
 import { Material, InventoryTransaction, Project, User, BillType } from '../types';
 import {
@@ -130,6 +130,8 @@ export default function GstUrdBillsSummary({
   const [newBillNotes, setNewBillNotes] = useState('');
   const [newBillInvoiceFileName, setNewBillInvoiceFileName] = useState('');
   const [newBillInvoiceUrl, setNewBillInvoiceUrl] = useState('');
+  const [billFormError, setBillFormError] = useState('');
+  const billSubmittingRef = useRef(false);
 
   // Keep project filter in sync with top dropdown if changed
   useMemo(() => {
@@ -199,22 +201,37 @@ export default function GstUrdBillsSummary({
         });
       });
 
-    // 2. Initial Stock Materials (for baseline inventory purchases)
+    // 2. Opening stock entered with the material itself (not through an inward entry).
+    //    Stock that came in through inward entries (deliveries / invoices) is already listed above,
+    //    so only the part of the stock those entries do not explain is a separate bill.
+    const movement = new Map<string, { added: number; consumed: number; billNumbers: Set<string> }>();
+    for (const t of transactions) {
+      const m = movement.get(t.materialId) || { added: 0, consumed: 0, billNumbers: new Set<string>() };
+      if (t.type === 'addition') {
+        m.added += t.quantity || 0;
+        if (t.billNumber) m.billNumbers.add(t.billNumber);
+      } else m.consumed += t.quantity || 0;
+      movement.set(t.materialId, m);
+    }
     materials.forEach((mat) => {
-      // If material has initial stock > 0, include baseline procurement bill
+      const mv = movement.get(mat.id);
+      const openingQty = Math.round((mat.currentStock - (mv?.added || 0) + (mv?.consumed || 0)) * 1000) / 1000;
       // Opening stock entered by bulk upload is not a purchase bill, so it is not listed here
-      if (mat.currentStock > 0 && mat.billNumber !== 'OPENING-STOCK' && !mat.baseBillRemoved) {
+      if (openingQty > 0 && mat.billNumber !== 'OPENING-STOCK' && !mat.baseBillRemoved) {
         const resolvedType = resolveMaterialBillType(mat);
         const code = resolveMaterialCode(mat);
         const group = mat.materialGroup || 'General Construction Materials';
         const gstRate = resolvedType === 'GST' ? (mat.gstRate !== undefined ? mat.gstRate : 18) : 0;
-        
+        // After inward entries the material's own bill fields belong to the latest invoice, not the opening stock
+        const hasEntries = Boolean(mv && mv.added > 0);
+        const ownBillNumber = mat.billNumber && !mv?.billNumbers.has(mat.billNumber) ? mat.billNumber : undefined;
+
         const financials = calculateBillFinancials(
           resolvedType,
-          mat.currentStock,
+          openingQty,
           mat.unitCost,
           gstRate,
-          mat.totalPrice
+          hasEntries ? undefined : mat.totalPrice
         );
 
         list.push({
@@ -229,19 +246,19 @@ export default function GstUrdBillsSummary({
           materialGroup: group,
           category: mat.category,
           billType: resolvedType,
-          billNumber: mat.billNumber || (resolvedType === 'GST' ? `GST-INV-${mat.id.slice(-6)}` : `URD-VCH-${mat.id.slice(-6)}`),
+          billNumber: ownBillNumber || (resolvedType === 'GST' ? `GST-INV-${mat.id.slice(-6)}` : `URD-VCH-${mat.id.slice(-6)}`),
           date: mat.rateHistory?.[0]?.date || '2026-07-01',
           vendorName: mat.vendorName || (resolvedType === 'GST' ? 'Registered Material Distributor' : 'Local Unregistered Quarry / Kiln'),
           vendorGstin: mat.vendorGstin,
-          quantity: mat.currentStock,
+          quantity: openingQty,
           unit: mat.unit,
           unitRate: mat.unitCost,
-          baseAmount: mat.baseAmount || financials.baseAmount,
+          baseAmount: (!hasEntries && mat.baseAmount) || financials.baseAmount,
           gstRate,
-          gstAmount: mat.gstAmount !== undefined ? mat.gstAmount : financials.gstAmount,
+          gstAmount: !hasEntries && mat.gstAmount !== undefined ? mat.gstAmount : financials.gstAmount,
           cgstAmount: financials.cgstAmount,
           sgstAmount: financials.sgstAmount,
-          totalAmount: mat.totalPrice || financials.totalAmount,
+          totalAmount: (!hasEntries && mat.totalPrice) || financials.totalAmount,
           notes: 'Base stock initial catalog procurement',
         });
       }
@@ -454,11 +471,33 @@ export default function GstUrdBillsSummary({
   // Handle Submission of New Bill Record
   const handleRecordBillSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (billSubmittingRef.current) return; // double click: record the bill once
 
     const targetMat = materials.find((m) => m.id === newBillMaterialId);
-    const finalMatName = targetMat ? targetMat.name : (newBillCustomMatName.trim() || 'Purchased Construction Resource');
-    const finalQty = Number(newBillQty) || 1;
-    const finalRate = Number(newBillRate) || 0;
+    const finalQty = Number(newBillQty);
+    const finalRate = Number(newBillRate);
+    const enteredNumber = newBillNumber.trim();
+    if (!targetMat) return setBillFormError('Please choose the material this bill is for.');
+    if (!(finalQty > 0)) return setBillFormError('Please enter a quantity greater than 0.');
+    if (!(finalRate > 0)) return setBillFormError('Please enter a rate greater than 0.');
+    if (!newBillDate) return setBillFormError('Please enter the bill date.');
+    if (
+      enteredNumber &&
+      transactions.some(
+        (t) =>
+          t.type === 'addition' &&
+          t.projectId === newBillProjectId &&
+          (t.billNumber || '').trim().toLowerCase() === enteredNumber.toLowerCase() &&
+          (t.vendorName || '').trim().toLowerCase() === (newBillVendor.trim() || t.vendorName || '').toLowerCase()
+      )
+    ) {
+      return setBillFormError(`Bill ${enteredNumber} is already recorded for this vendor on this project.`);
+    }
+    setBillFormError('');
+    billSubmittingRef.current = true;
+    setTimeout(() => {
+      billSubmittingRef.current = false;
+    }, 1500);
 
     const financials = calculateBillFinancials(
       newBillType,
@@ -469,7 +508,7 @@ export default function GstUrdBillsSummary({
 
     const generatedNumber = newBillNumber.trim() || (newBillType === 'GST' ? `GST-INV-${Date.now().toString().slice(-5)}` : `URD-VCH-${Date.now().toString().slice(-5)}`);
 
-    if (onAddBillTransaction && targetMat) {
+    if (onAddBillTransaction) {
       onAddBillTransaction({
         projectId: newBillProjectId,
         materialId: targetMat.id,
@@ -600,8 +639,9 @@ export default function GstUrdBillsSummary({
                 if (materials.length > 0) {
                   setNewBillMaterialId(materials[0].id);
                   setNewBillUnit(materials[0].unit);
-                  setNewBillRate(materials[0].unitCost);
+                  setNewBillRate(materials[0].unitCost || '');
                 }
+                setBillFormError('');
                 setIsRecordBillOpen(true);
               },
               cls: 'bg-[#23408e] hover:bg-[#1b3170] text-white',
@@ -1521,6 +1561,11 @@ export default function GstUrdBillsSummary({
                   />
                 </div>
 
+                {billFormError && (
+                  <p id="record-bill-error" role="alert" className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                    {billFormError}
+                  </p>
+                )}
                 <div className="flex gap-3 pt-4 border-t border-slate-200">
                   <button
                     id="btn-cancel-record-bill"
