@@ -22,7 +22,6 @@ import {
   AlertTriangle,
   Info,
   Hash,
-  Trash2,
   ChevronDown,
   ChevronRight,
 } from 'lucide-react';
@@ -82,8 +81,6 @@ interface GstUrdBillsSummaryProps {
   onAddBillTransaction?: (
     txData: Omit<InventoryTransaction, 'id'> & { materialId: string }
   ) => void;
-  /** Delete a bill: a purchase entry (transaction) or a material's opening-stock bill */
-  onDeleteBill?: (bill: { sourceType: 'material' | 'transaction'; sourceId: string }) => void;
 }
 
 export default function GstUrdBillsSummary({
@@ -94,10 +91,8 @@ export default function GstUrdBillsSummary({
   currentUser,
   onUpdateMaterialBillType,
   onAddBillTransaction,
-  onDeleteBill,
 }: GstUrdBillsSummaryProps) {
   const [expandedBillId, setExpandedBillId] = useState<string | null>(null);
-  const [deleteBillTarget, setDeleteBillTarget] = useState<UnifiedBillItem | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<'all' | 'gst' | 'urd' | 'by-code' | 'by-vendor'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [filterProject, setFilterProject] = useState<string>(selectedProjectId);
@@ -945,17 +940,6 @@ export default function GstUrdBillsSummary({
                                   <Edit3 size={14} />
                                 </button>
                               )}
-                              {onDeleteBill && (
-                                <button
-                                  id={`btn-delete-bill-${bill.id}`}
-                                  onClick={() => setDeleteBillTarget(bill)}
-                                  aria-label={`Delete bill ${bill.billNumber}`}
-                                  title="Delete this bill"
-                                  className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer"
-                                >
-                                  <Trash2 size={14} />
-                                </button>
-                              )}
                             </div>
                           </td>
                         </tr>
@@ -1028,72 +1012,6 @@ export default function GstUrdBillsSummary({
           )}
         </div>
       )}
-
-      {/* Delete bill confirmation */}
-      <AnimatePresence>
-        {deleteBillTarget && (
-          <motion.div
-            key="delete-bill-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4 z-50"
-            onClick={() => setDeleteBillTarget(null)}
-          >
-            <motion.div
-              role="alertdialog"
-              aria-modal="true"
-              aria-labelledby="delete-bill-title"
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-4"
-            >
-              <div className="flex items-start gap-3">
-                <span className="w-10 h-10 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-                  <Trash2 size={18} />
-                </span>
-                <div className="min-w-0">
-                  <h3 id="delete-bill-title" className="text-base font-bold text-slate-900">Delete this bill?</h3>
-                  <p className="text-sm text-slate-600 mt-1">
-                    <strong className="text-slate-900">{deleteBillTarget.billNumber}</strong> ({deleteBillTarget.date}) - {deleteBillTarget.materialName},{' '}
-                    {deleteBillTarget.quantity.toLocaleString('en-IN')} {deleteBillTarget.unit}, Rs. {deleteBillTarget.totalAmount.toLocaleString('en-IN')} from {deleteBillTarget.vendorName}.
-                  </p>
-                  <p className="text-xs text-slate-500 mt-2">
-                    {deleteBillTarget.sourceType === 'transaction'
-                      ? `The purchase entry is deleted too: the stock of ${deleteBillTarget.materialName} at ${deleteBillTarget.projectName} goes down by ${deleteBillTarget.quantity.toLocaleString('en-IN')} ${deleteBillTarget.unit}. This cannot be undone.`
-                      : 'This opening-stock bill is removed from the register. The material and its stock are not changed. This cannot be undone.'}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  id="btn-cancel-delete-bill"
-                  type="button"
-                  autoFocus
-                  onClick={() => setDeleteBillTarget(null)}
-                  className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 text-sm font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  id="btn-confirm-delete-bill"
-                  type="button"
-                  onClick={() => {
-                    onDeleteBill?.({ sourceType: deleteBillTarget.sourceType, sourceId: deleteBillTarget.sourceId });
-                    if (expandedBillId === deleteBillTarget.id) setExpandedBillId(null);
-                    setDeleteBillTarget(null);
-                  }}
-                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Trash2 size={14} /> Delete
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* VIEW 2: Material Code Wise Breakdown */}
       {activeSubTab === 'by-code' && (

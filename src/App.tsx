@@ -2028,10 +2028,6 @@ export default function App() {
                   currentUser={currentUser}
                   onUpdateMaterialBillType={handleUpdateMaterialBillType}
                   onAddBillTransaction={handleAddBillTransaction}
-                  onDeleteBill={(bill) => {
-                    if (bill.sourceType === 'transaction') handleRemoveTransaction(bill.sourceId);
-                    else setMaterials((prev) => prev.map((m) => (m.id === bill.sourceId ? { ...m, baseBillRemoved: true } : m)));
-                  }}
                 />
               </motion.div>
             )}
