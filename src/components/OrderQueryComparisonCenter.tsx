@@ -856,35 +856,48 @@ export default function OrderQueryComparisonCenter({
 
       {/* Tabs */}
       {!selectedPr && (
-        <div className="flex items-center gap-1 border-b border-slate-200" role="tablist">
+        // Phones: the tabs scroll sideways on one line (short labels) and the department filter sits below them
+        <div className="flex flex-col-reverse md:flex-row md:items-center gap-2 md:gap-1 md:border-b border-slate-200">
+          <div className="nav-tabs flex items-center gap-1 overflow-x-auto overflow-y-hidden border-b md:border-b-0 border-slate-200 -mx-1 px-1 md:mx-0 md:px-0" role="tablist">
           {(
             [
-              ['requests', `Requests${pendingRequests.length ? ` (${pendingRequests.length})` : ''}`],
-              ['rfqs', `Open RFQs (${openPrs.length})`],
-              ['approvals', `Vendor Approvals${approvalPrs.length ? ` (${approvalPrs.length})` : ''}`],
-              ['pos', `Purchase Orders (${visiblePos.length + awardedWithoutPo.length})`],
+              ['requests', 'Requests', pendingRequests.length || 0],
+              ['rfqs', 'Open RFQs', openPrs.length],
+              ['approvals', 'Vendor Approvals', approvalPrs.length || 0],
+              ['pos', 'Purchase Orders', visiblePos.length + awardedWithoutPo.length],
             ] as const
-          ).map(([id, label]) => (
+          ).map(([id, label, count]) => (
             <button
               key={id}
               role="tab"
               aria-selected={view === id}
               onClick={() => setView(id)}
-              className={`px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px cursor-pointer ${
+              className={`shrink-0 whitespace-nowrap px-3 md:px-4 py-3 md:py-2.5 text-sm font-semibold border-b-2 -mb-px cursor-pointer ${
                 view === id ? 'border-[#23408e] text-[#23408e]' : 'border-transparent text-slate-500 hover:text-slate-800'
               }`}
             >
-              {label}
+              <span className="md:hidden">{{ requests: 'Requests', rfqs: 'RFQs', approvals: 'Approvals', pos: 'POs' }[id]}</span>
+              <span className="hidden md:inline">{label}</span>
+              {(count > 0 || id === 'rfqs' || id === 'pos') && (
+                <span
+                  className={`ml-1.5 inline-flex min-w-5 h-5 px-1.5 items-center justify-center rounded-full text-[11px] font-bold align-middle ${
+                    view === id ? 'bg-[#23408e] text-white' : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {count}
+                </span>
+              )}
             </button>
           ))}
+          </div>
           {isAdmin && (
-            <label className="ml-auto pb-1.5 inline-flex items-center gap-2 text-xs font-semibold text-slate-600">
+            <label className="md:ml-auto md:pb-1.5 flex md:inline-flex items-center gap-2 text-xs font-semibold text-slate-600">
               Department
               <select
                 id="filter-department"
                 value={deptFilter}
                 onChange={(e) => setDeptFilter(e.target.value)}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#23408e]/30 cursor-pointer"
+                className="flex-1 md:flex-none min-w-0 px-2.5 py-2 md:py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#23408e]/30 cursor-pointer"
               >
                 <option value="all">All departments &amp; sites</option>
                 <option value="sites">Project sites only</option>
@@ -953,7 +966,53 @@ export default function OrderQueryComparisonCenter({
               {openPrs.length === 0 ? 'No open RFQs. Use "Raise New Order Query / PR" to request quotations.' : 'No RFQs match your search.'}
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            {/* Phones: one card per RFQ, the whole card opens the comparison */}
+            <ul className="md:hidden divide-y divide-slate-100">
+              {rows.map(({ pr, received, invited, best }) => {
+                const deadlinePassed = pr.quoteDeadline ? Date.parse(pr.quoteDeadline) < Date.now() : false;
+                const negotiating = (quotesByPr.get(pr.id) || []).some((q) => q.negotiation?.status === 'Offered' || q.negotiation?.status === 'Countered');
+                return (
+                  <li key={pr.id}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPrId(pr.id)}
+                      aria-label={`Open comparison for ${pr.materialName} (${pr.id})`}
+                      className="w-full text-left px-4 py-3.5 flex items-start gap-3 active:bg-[#f5f8fd] cursor-pointer"
+                    >
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="font-semibold text-slate-900 leading-snug">{pr.materialName}</p>
+                          <Pill className={PR_STATUS_STYLE[pr.status] || PR_STATUS_STYLE.Draft}>{pr.status}</Pill>
+                        </div>
+                        <p className="text-xs text-slate-500">
+                          <span className="font-mono">{pr.id}</span> · {pr.projectName}
+                        </p>
+                        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+                          <span className="text-slate-500">Quantity <b className="font-semibold text-slate-800">{pr.quantity.toLocaleString('en-IN')} {pr.unit}</b></span>
+                          <span className="text-slate-500">Quotes <b className={`font-semibold ${received ? 'text-[#23408e]' : 'text-slate-800'}`}>{received} / {invited}</b></span>
+                          <span className="text-slate-500">Needed <b className="font-semibold text-slate-800">{fmtDate(pr.requiredDate)}</b></span>
+                          <span className={deadlinePassed ? 'text-rose-700' : 'text-slate-500'}>
+                            Deadline <b className="font-semibold">{pr.quoteDeadline ? `${fmtDate(pr.quoteDeadline)}${deadlinePassed ? ' (closed)' : ''}` : '—'}</b>
+                          </span>
+                        </div>
+                        {(best !== null || negotiating || pr.approval?.status === 'Rejected') && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            {best !== null && (
+                              <span className="text-xs text-slate-500">Best <b className="font-semibold text-slate-900">{rs(Math.round(best * 100) / 100)} / {pr.unit}</b></span>
+                            )}
+                            {pr.approval?.status === 'Rejected' && <Pill className="bg-rose-50 text-rose-800 border-rose-200">Approval rejected</Pill>}
+                            {negotiating && <Pill className="bg-violet-50 text-violet-800 border-violet-200">Negotiating</Pill>}
+                          </div>
+                        )}
+                      </div>
+                      <ChevronRight size={18} className="text-slate-400 mt-0.5 shrink-0" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="bg-[#23408e] text-white text-left text-xs uppercase tracking-wide">
@@ -1011,6 +1070,7 @@ export default function OrderQueryComparisonCenter({
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </div>
       ) : (

@@ -97,6 +97,7 @@ export default function StatsGrid({
   const cards: {
     id: string;
     title: string;
+    short: string; // label on phones (two cards per row)
     value: string;
     subtitle: string;
     hint?: string;
@@ -107,6 +108,7 @@ export default function StatsGrid({
     {
       id: 'stat-low',
       title: 'Low Stock Alerts',
+      short: 'Low stock',
       value: stats.lowStockCount.toString(),
       subtitle: stats.lowStockCount > 0 ? `${stats.lowStockCount} items require replenishment` : 'All items safely stocked',
       hint: 'View low stock items',
@@ -117,6 +119,7 @@ export default function StatsGrid({
     {
       id: 'stat-reorder',
       title: 'Reorder Notifications',
+      short: 'Reorder soon',
       value: stats.reorderCount.toString(),
       subtitle: stats.reorderCount > 0 ? `${stats.reorderCount} items below 2x safety score` : 'Stock healthy above 2x safety',
       hint: 'View reorder items',
@@ -127,6 +130,7 @@ export default function StatsGrid({
     {
       id: 'stat-active',
       title: 'Tracked Resources',
+      short: 'Materials',
       value: stats.activeMaterialsCount.toString(),
       subtitle: 'Materials in the catalogue',
       icon: Package,
@@ -135,6 +139,7 @@ export default function StatsGrid({
     {
       id: 'stat-today',
       title: 'Daily Activities Logged',
+      short: "Today's activity",
       value: stats.todayTxCount.toString(),
       subtitle: 'Material actions recorded today',
       hint: "View today's activity logs",
@@ -151,7 +156,7 @@ export default function StatsGrid({
   } as const;
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" id="stats-container">
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4" id="stats-container">
       {cards.map((card, index) => {
         const IconComponent = card.icon;
         const isClickable = !!card.onClick;
@@ -168,7 +173,7 @@ export default function StatsGrid({
             role={isClickable ? 'button' : undefined}
             tabIndex={isClickable ? 0 : undefined}
             onKeyDown={isClickable ? (e) => (e.key === 'Enter' || e.key === ' ') && card.onClick?.() : undefined}
-            className={`relative overflow-hidden flex flex-col justify-between bg-white p-4 rounded-xl border border-slate-200 shadow-sm transition-colors min-w-0 ${
+            className={`relative overflow-hidden flex flex-col justify-between bg-white p-3 sm:p-4 rounded-xl border border-slate-200 shadow-sm transition-colors min-w-0 ${
               isClickable ? 'cursor-pointer hover:border-[#c9d6f2] hover:bg-[#f5f8fd] group focus:outline-hidden focus:ring-2 focus:ring-[#23408e]/30' : ''
             }`}
           >
@@ -176,7 +181,8 @@ export default function StatsGrid({
             <div className="flex items-start justify-between gap-3 min-w-0">
               <div className="min-w-0 flex-1">
                 <span className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide truncate" title={card.title}>
-                  {card.title}
+                  <span className="sm:hidden">{card.short}</span>
+                  <span className="hidden sm:inline">{card.title}</span>
                 </span>
                 <h3
                   className={`font-bold mt-1 leading-tight break-words ${tone.value} ${card.value.length > 12 ? 'text-xl' : 'text-2xl'}`}
@@ -185,12 +191,12 @@ export default function StatsGrid({
                   {card.value}
                 </h3>
               </div>
-              <div className={`w-9 h-9 rounded-lg ${tone.icon} flex items-center justify-center shrink-0`}>
-                <IconComponent size={18} />
+              <div className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg ${tone.icon} flex items-center justify-center shrink-0`}>
+                <IconComponent size={16} />
               </div>
             </div>
 
-            <div className="mt-3 flex flex-col gap-1 min-w-0">
+            <div className="hidden sm:flex mt-3 flex-col gap-1 min-w-0">
               <span className="text-[11px] text-slate-500 leading-snug break-words" title={card.subtitle}>
                 {card.subtitle}
               </span>

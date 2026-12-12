@@ -48,6 +48,43 @@ input[type='radio'] {
   accent-color: #23408e;
 }
 
+/*
+ * Phones (mobile first):
+ * - 16px text in fields: iOS Safari zooms the whole page into any field with smaller text
+ * - no grey flash on tap, no accidental double-tap zoom on buttons, no sideways page wobble
+ */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+body {
+  overflow-x: hidden;
+}
+button,
+a,
+[role='button'],
+label,
+select,
+summary {
+  touch-action: manipulation;
+}
+@media (max-width: 767px) {
+  :where(input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file'])),
+  :where(select, textarea) {
+    font-size: 16px !important;
+  }
+  /* Wide data tables keep scrolling inside their card: momentum scrolling and a visible hint of more columns */
+  .overflow-x-auto {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+  }
+  /* Dialogs never wider / taller than the phone screen */
+  [role='dialog'] {
+    max-width: 100vw;
+  }
+}
+
 /* Main navigation tabs: horizontal scrolling only when they do not fit, with a slim, quiet scrollbar */
 .nav-tabs {
   scrollbar-width: thin;

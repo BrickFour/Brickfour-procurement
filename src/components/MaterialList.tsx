@@ -532,12 +532,13 @@ export default function MaterialList({
         </div>
       ) : (
         /* Tabular Format */
-        <div className="overflow-auto max-h-[calc(100vh-260px)] min-h-[380px] w-full relative" id="materials-table-wrapper">
-          <table className="w-full min-w-[1050px] text-left border-collapse" id="materials-table">
+        <div className="overflow-auto max-h-[calc(100dvh-200px)] md:max-h-[calc(100vh-260px)] min-h-[380px] w-full relative" id="materials-table-wrapper">
+          <table className="w-full min-w-[960px] md:min-w-[1050px] text-left border-collapse" id="materials-table">
             <thead className="sticky top-0 z-20 bg-[#23408e]">
               <tr className="bg-[#23408e] text-white text-xs font-semibold uppercase tracking-wide">
-                <th className="px-3 py-3 text-center w-14 sticky top-0 bg-[#23408e] z-20">Sr. No.</th>
-                <th className="px-3 py-3 min-w-[230px] sticky top-0 bg-[#23408e] z-20">Material / Description</th>
+                <th className="hidden md:table-cell px-3 py-3 text-center w-14 sticky top-0 bg-[#23408e] z-20">Sr. No.</th>
+                {/* Phones: the material column stays pinned while the other columns swipe sideways */}
+                <th className="px-3 py-3 min-w-[160px] max-w-[46vw] md:max-w-none md:min-w-[230px] sticky top-0 left-0 md:left-auto bg-[#23408e] z-30 md:z-20 shadow-[2px_0_4px_rgba(15,23,42,0.12)] md:shadow-none">Material / Description</th>
                 <th className="px-3 py-3 min-w-[120px] sticky top-0 bg-[#23408e] z-20">Category</th>
                 <th className="px-3 py-3 min-w-[130px] sticky top-0 bg-[#23408e] z-20">Site / Project</th>
                 <th className="px-3 py-3 text-right min-w-[130px] sticky top-0 bg-[#23408e] z-20">Current Stock</th>
@@ -565,11 +566,15 @@ export default function MaterialList({
                         }`}
                       >
                         {/* Sr. No. */}
-                        <td className={`px-3 py-3 text-center text-xs font-medium text-slate-500 border-l-[3px] ${isLow ? 'border-l-rose-500' : isReorder ? 'border-l-amber-400' : 'border-l-transparent'}`}>{index + 1}</td>
+                        <td className={`hidden md:table-cell px-3 py-3 text-center text-xs font-medium text-slate-500 border-l-[3px] ${isLow ? 'border-l-rose-500' : isReorder ? 'border-l-amber-400' : 'border-l-transparent'}`}>{index + 1}</td>
 
-                        {/* Description / Name */}
-                        <td className="px-3 py-3">
-                          <div className="flex items-start gap-2">
+                        {/* Description / Name (pinned on phones; opaque background so swiped columns pass under it) */}
+                        <td
+                          className={`px-3 py-3 max-w-[46vw] md:max-w-none sticky left-0 md:static z-10 shadow-[2px_0_4px_rgba(15,23,42,0.08)] md:shadow-none border-l-[3px] md:border-l-0 ${
+                            isLow ? 'bg-rose-50 border-l-rose-500 md:bg-transparent' : isReorder ? 'bg-amber-50 border-l-amber-400 md:bg-transparent' : 'bg-white border-l-transparent md:bg-transparent'
+                          }`}
+                        >
+                          <div className="flex flex-col md:flex-row items-start gap-1 md:gap-2">
                             <span className="shrink-0 mt-0.5 px-1.5 py-0.5 bg-[#eaf0fb] text-[#23408e] border border-[#c9d6f2] font-mono font-semibold text-[10px] rounded">
                               #{resolveMaterialCode(mat)}
                             </span>
@@ -742,8 +747,9 @@ export default function MaterialList({
                       {/* Quick Action Drawer Row */}
                       {!isAdmin && isQuickActive && (
                         <tr className="bg-[#f5f8fd] border-b border-[#d9e3f5]" id={`table-quick-form-${mat.id}`}>
-                          <td colSpan={10} className="p-4">
-                            <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
+                          <td colSpan={10} className="p-2 md:p-4">
+                            {/* Phones: the form stays within the screen width instead of spanning the wide table */}
+                            <div className="sticky left-2 w-[calc(100vw-2.5rem)] md:static md:w-auto bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
                               <div className="flex items-center justify-between pb-3 border-b border-slate-200">
                                 <div className="flex items-center gap-2.5">
                                   <span

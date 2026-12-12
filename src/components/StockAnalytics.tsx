@@ -283,9 +283,9 @@ export default function StockAnalytics({ materials, transactions, selectedProjec
       {/* Chart 2: Material Flows with Timeframe Tabs */}
       <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-col justify-between">
         <div>
-          <div className="flex justify-start mb-4">
-            {/* Timeframe Switcher Tabs */}
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-semibold self-start sm:self-auto shrink-0 border border-slate-200" id="timeframe-tab-group">
+          <div className="flex justify-start mb-4 min-w-0">
+            {/* Timeframe Switcher Tabs (scroll sideways on narrow phones instead of widening the page) */}
+            <div className="nav-tabs flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-semibold self-start sm:self-auto max-w-full overflow-x-auto border border-slate-200 [&>button]:shrink-0 [&>button]:whitespace-nowrap" id="timeframe-tab-group">
               <button
                 id="tab-timeframe-7day"
                 onClick={() => setTrendTimeframe('7day')}

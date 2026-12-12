@@ -407,11 +407,11 @@ export default function FloatingChatbot({
             animate={{ scale: 1, opacity: 1, y: 0 }}
             exit={{ scale: 0, opacity: 0, y: 20 }}
             transition={{ type: 'spring', stiffness: 260, damping: 20 }}
-            className="fixed bottom-6 right-6 z-50"
+            className="no-print fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] right-3 md:bottom-6 md:right-6 z-30"
           >
             <button
               onClick={() => setIsOpen(true)}
-              className="relative flex items-center justify-center w-14 h-14 rounded-full bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-slate-950 shadow-2xl border-2 border-amber-300/50 hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer"
+              className="relative flex items-center justify-center w-12 h-12 md:w-14 md:h-14 rounded-full bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-slate-950 shadow-2xl border-2 border-amber-300/50 hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer"
               title="Open AI Assistant"
               aria-label="Open AI Assistant"
             >
@@ -430,10 +430,11 @@ export default function FloatingChatbot({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.9, y: 30 }}
             transition={{ type: 'spring', stiffness: 300, damping: 25 }}
-            className={`fixed bottom-6 right-6 z-50 flex flex-col bg-white rounded-3xl border border-slate-300 shadow-2xl overflow-hidden transition-all duration-200 ${
+            // Phones: full screen (keyboard-friendly); larger screens: floating window
+            className={`fixed inset-0 sm:inset-auto sm:bottom-6 sm:right-6 z-50 flex flex-col bg-white sm:rounded-3xl sm:border border-slate-300 shadow-2xl overflow-hidden transition-all duration-200 w-full h-[100dvh] ${
               isExpanded
-                ? 'w-[calc(100vw-32px)] sm:w-[680px] h-[calc(100vh-60px)] sm:h-[720px] max-w-4xl'
-                : 'w-[calc(100vw-32px)] sm:w-[440px] h-[580px] max-h-[85vh]'
+                ? 'sm:w-[680px] sm:h-[720px] sm:max-h-[calc(100vh-48px)] max-w-4xl'
+                : 'sm:w-[440px] sm:h-[580px] sm:max-h-[85vh]'
             }`}
           >
             {/* Header */}

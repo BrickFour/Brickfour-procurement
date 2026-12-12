@@ -44,6 +44,9 @@ import {
   Hash,
   Receipt,
   ShoppingCart,
+  MoreHorizontal,
+  X,
+  ChevronDown,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -256,6 +259,9 @@ export default function App() {
       return 'catalog';
     }
   });
+
+  // Phones: the "More" sheet of the bottom navigation bar
+  const [isMoreNavOpen, setIsMoreNavOpen] = useState<boolean>(false);
 
   // A refresh reopens the tab the user was on
   useEffect(() => {
@@ -1614,10 +1620,54 @@ export default function App() {
     );
   }
 
+  // Navigation: one list drives the desktop tab strip and the phone bottom bar + "More" sheet
+  type NavItem = { id: AppTab; label: string; short: string; icon: typeof BookOpen; onSelect?: () => void };
+  const isAdminUser = currentUser.role === 'admin';
+  const navItems: NavItem[] = [
+    ...(!isDepartment ? [{ id: 'catalog' as AppTab, label: 'Procurements', short: 'Stock', icon: BookOpen, onSelect: () => setStockFilterMode('all') }] : []),
+    { id: 'order-queries', label: isDepartment ? 'Purchase Requests' : 'Order Queries & Quotes', short: isDepartment ? 'Requests' : 'Orders', icon: ShoppingCart },
+    ...(!isDepartment
+      ? ([
+          { id: 'procurement', label: 'Contracts', short: 'Contracts', icon: Building2 },
+          { id: 'transfer', label: 'Internal Transfer', short: 'Transfer', icon: Truck },
+          { id: 'gst-urd', label: 'GST & URD Bills', short: 'Bills', icon: Receipt },
+          { id: 'codes', label: 'Material Code Summary', short: 'Codes', icon: Hash },
+          { id: 'ledger', label: 'Daily Ledger', short: 'Ledger', icon: History, onSelect: () => setTodayTxFilter(false) },
+          { id: 'queries', label: 'Query Material & Issues', short: 'Queries', icon: MessageSquare },
+          { id: 'analytics', label: 'Visual Analytics', short: 'Analytics', icon: TrendingUp },
+        ] as NavItem[])
+      : []),
+    ...(isAdminUser
+      ? ([
+          { id: 'reports', label: 'Reports', short: 'Reports', icon: ClipboardList },
+          { id: 'admin', label: 'Site Manager Directory & Credential Mails', short: 'Site managers', icon: ShieldCheck },
+        ] as NavItem[])
+      : []),
+  ];
+  // Phones: the four most used sections sit in the bottom bar, the rest open from "More"
+  const mobilePrimaryIds: AppTab[] = isAdminUser ? ['catalog', 'order-queries', 'queries', 'gst-urd'] : ['catalog', 'queries', 'ledger', 'transfer'];
+  const mobilePrimary = mobilePrimaryIds.map((id) => navItems.find((n) => n.id === id)).filter((n): n is NavItem => !!n);
+  const mobileMore = navItems.filter((n) => !mobilePrimary.includes(n));
+  const showBottomNav = navItems.length > 1;
+  const moreIsActive = mobileMore.some((n) => n.id === activeTab);
+  const openNavItem = (item: NavItem, fromPhone = false) => {
+    setActiveTab(item.id);
+    item.onSelect?.();
+    setIsMoreNavOpen(false);
+    if (fromPhone) window.scrollTo({ top: 0 });
+  };
+  const canSwitchProject = isAdminUser && userVisibleProjects.length > 0;
+  const currentProjectName =
+    selectedProjectId === 'all' ? 'All projects' : userVisibleProjects.find((p) => p.id === selectedProjectId)?.name || 'All projects';
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-950 transition-colors duration-250 font-sans">
+    <div
+      className={`min-h-screen bg-slate-50 text-slate-950 transition-colors duration-250 font-sans ${
+        showBottomNav ? 'pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0' : ''
+      }`}
+    >
       {/* App header: brand blue bar; the logo sits on a white tile so its colours stay true */}
-      <header className="sticky top-0 z-40 bg-[#23408e] border-b border-[#1b3170] py-2.5 sm:py-3 px-4 sm:px-8 shadow-md shadow-[#13294b]/20">
+      <header className="sticky top-0 z-40 bg-[#23408e] border-b border-[#1b3170] pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5 sm:py-3 px-3 sm:px-8 shadow-md shadow-[#13294b]/20">
 
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
 
@@ -1686,11 +1736,12 @@ export default function App() {
       </header>
 
       {/* Main Core Dashboard Stage */}
-      <main className="w-full max-w-[1750px] mx-auto px-4 sm:px-6 lg:px-8 mt-6 space-y-6">
+      <main className="w-full max-w-[1750px] mx-auto px-3 sm:px-6 lg:px-8 mt-3 sm:mt-6 space-y-3 sm:space-y-6">
         
-        {/* Project Selector Zone (not for department staff, who have no project site) */}
+        {/* Project Selector Zone + statistics (not for department staff, who have no project site).
+            Phones show this dashboard on the Procurements (Stock) tab only, so every other section starts at the top. */}
         {!isDepartment && (
-        <>
+        <div className={activeTab === 'catalog' ? 'space-y-4 sm:space-y-6' : 'hidden md:block space-y-6'}>
         <ProjectSelector
           projects={userVisibleProjects}
           selectedProjectId={selectedProjectId}
@@ -1715,170 +1766,58 @@ export default function App() {
           onReorderClick={handleReorderClick}
           onDailyActivitiesClick={handleDailyActivitiesClick}
         />
-        </>
+        </div>
         )}
 
-        {/* Modular Navigation Tabs with indicators */}
-        {/* Tabs scroll sideways on narrow screens only; no vertical scrollbar (the active tab's -mb-px border used to trigger one) */}
-        <div className="nav-tabs flex gap-1 border-b border-slate-200 mt-2 overflow-x-auto overflow-y-hidden" id="navigation-tabs">
-          {!isDepartment && (
-          <button
-            id="tab-catalog"
-            onClick={() => {
-              setActiveTab('catalog');
-              setStockFilterMode('all');
-            }}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'catalog'
-                ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]'
-                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <BookOpen size={14} />
-            Procurements
-          </button>
-          )}
+        {/* Phones, other tabs: compact project switcher instead of the full dashboard */}
+        {!isDepartment && activeTab !== 'catalog' && (
+          <div className="md:hidden flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2 shadow-sm">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 shrink-0">Project</span>
+            {canSwitchProject ? (
+              <div className="relative flex-1 min-w-0">
+                <select
+                  id="mobile-project-switcher"
+                  value={selectedProjectId}
+                  onChange={(e) => setSelectedProjectId(e.target.value)}
+                  aria-label="Project"
+                  className="w-full appearance-none bg-transparent border-0 pr-7 py-1.5 font-semibold text-slate-900 truncate focus:shadow-none"
+                >
+                  <option value="all">All projects</option>
+                  {userVisibleProjects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={16} className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-slate-500" />
+              </div>
+            ) : (
+              <span className="flex-1 min-w-0 truncate font-semibold text-slate-900 py-1.5">{currentProjectName}</span>
+            )}
+          </div>
+        )}
 
-          <button
-            id="tab-order-queries"
-            onClick={() => setActiveTab('order-queries')}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'order-queries'
-                ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]'
-                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <ShoppingCart size={14} />
-            {isDepartment ? 'Purchase Requests' : 'Order Queries & Quotes'}
-          </button>
-
-          {!isDepartment && (
-          <>
-          <button
-            id="tab-procurement"
-            onClick={() => setActiveTab('procurement')}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'procurement'
-                ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]'
-                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <Building2 size={14} />
-            Contracts
-          </button>
-
-          <button
-            id="tab-transfer"
-            onClick={() => setActiveTab('transfer')}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'transfer'
-                ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]'
-                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <Truck size={14} />
-            Internal Transfer
-          </button>
-
-          <button
-            id="tab-gst-urd"
-            onClick={() => setActiveTab('gst-urd')}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'gst-urd'
-                ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]'
-                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <Receipt size={14} />
-            GST & URD Bills
-          </button>
-
-          <button
-            id="tab-codes"
-            onClick={() => setActiveTab('codes')}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'codes'
-                ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]'
-                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <Hash size={14} />
-            Material Code Summary
-          </button>
-
-          <button
-            id="tab-ledger"
-            onClick={() => {
-              setActiveTab('ledger');
-              setTodayTxFilter(false);
-            }}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'ledger'
-                ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]'
-                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <History size={14} />
-            Daily Ledger
-          </button>
-
-          <button
-            id="tab-queries"
-            onClick={() => setActiveTab('queries')}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'queries'
-                ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]'
-                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <MessageSquare size={14} />
-            Query Material & Issues
-          </button>
-
-          <button
-            id="tab-analytics"
-            onClick={() => setActiveTab('analytics')}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-              activeTab === 'analytics'
-                ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]'
-                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-            }`}
-          >
-            <TrendingUp size={14} />
-            Visual Analytics
-          </button>
-          </>
-          )}
-
-          {currentUser.role === 'admin' && (
-            <button
-              id="tab-reports"
-              onClick={() => setActiveTab('reports')}
-              className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-                activeTab === 'reports'
-                  ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-              }`}
-            >
-              <ClipboardList size={14} />
-              Reports
-            </button>
-          )}
-
-          {currentUser.role === 'admin' && (
-            <button
-              id="tab-admin-manager"
-              onClick={() => setActiveTab('admin')}
-              className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
-                activeTab === 'admin'
-                  ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-              }`}
-            >
-              <ShieldCheck size={14} />
-              Site Manager Directory & Credential Mails
-            </button>
-          )}
+        {/* Desktop / tablet navigation tabs (phones use the bottom bar). Tabs scroll sideways only when they do not fit. */}
+        <div className="nav-tabs hidden md:flex gap-1 border-b border-slate-200 mt-2 overflow-x-auto overflow-y-hidden" id="navigation-tabs" role="tablist">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                id={item.id === 'admin' ? 'tab-admin-manager' : `tab-${item.id}`}
+                role="tab"
+                aria-selected={active}
+                onClick={() => openNavItem(item)}
+                className={`flex items-center gap-2 px-4 py-3 text-sm font-semibold border-b-2 -mb-px transition-colors cursor-pointer whitespace-nowrap ${
+                  active ? 'border-[#23408e] text-[#23408e] bg-[#f5f8fd]' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                <Icon size={14} />
+                {item.label}
+              </button>
+            );
+          })}
         </div>
 
         {/* Animated Main Content Stage */}
@@ -2221,6 +2160,112 @@ export default function App() {
         </div>
       </footer>
 
+      {/* Phones: bottom navigation bar (thumb reach) with the main sections; the rest open from "More" */}
+      {showBottomNav && (
+        <nav
+          id="mobile-bottom-nav"
+          aria-label="Main sections"
+          className="md:hidden no-print fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-4px_16px_rgba(15,23,42,0.06)] pb-[env(safe-area-inset-bottom)]"
+        >
+          <div className="grid" style={{ gridTemplateColumns: `repeat(${mobilePrimary.length + (mobileMore.length ? 1 : 0)}, minmax(0, 1fr))` }}>
+            {mobilePrimary.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  id={`bottom-tab-${item.id}`}
+                  onClick={() => openNavItem(item, true)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`flex flex-col items-center justify-center gap-0.5 h-16 text-[11px] font-semibold cursor-pointer focus:outline-hidden focus-visible:bg-slate-100 ${
+                    active ? 'text-[#23408e]' : 'text-slate-500'
+                  }`}
+                >
+                  <span className={`flex items-center justify-center w-12 h-7 rounded-full transition-colors ${active ? 'bg-[#eaf0fb]' : ''}`}>
+                    <Icon size={19} strokeWidth={active ? 2.4 : 2} />
+                  </span>
+                  <span className="truncate max-w-full px-1">{item.short}</span>
+                </button>
+              );
+            })}
+            {mobileMore.length > 0 && (
+              <button
+                id="bottom-tab-more"
+                onClick={() => setIsMoreNavOpen(true)}
+                aria-haspopup="dialog"
+                aria-expanded={isMoreNavOpen}
+                className={`flex flex-col items-center justify-center gap-0.5 h-16 text-[11px] font-semibold cursor-pointer focus:outline-hidden focus-visible:bg-slate-100 ${
+                  moreIsActive ? 'text-[#23408e]' : 'text-slate-500'
+                }`}
+              >
+                <span className={`flex items-center justify-center w-12 h-7 rounded-full ${moreIsActive ? 'bg-[#eaf0fb]' : ''}`}>
+                  <MoreHorizontal size={19} />
+                </span>
+                <span>{moreIsActive ? navItems.find((n) => n.id === activeTab)?.short : 'More'}</span>
+              </button>
+            )}
+          </div>
+        </nav>
+      )}
+
+      {/* Phones: "More" sheet listing every other section */}
+      <AnimatePresence>
+        {isMoreNavOpen && (
+          <div className="md:hidden fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="All sections">
+            <motion.div
+              className="absolute inset-0 bg-slate-950/40"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsMoreNavOpen(false)}
+            />
+            <motion.div
+              className="absolute inset-x-0 bottom-0 bg-white rounded-t-2xl shadow-2xl pb-[calc(1rem+env(safe-area-inset-bottom))]"
+              initial={{ y: '100%' }}
+              animate={{ y: 0 }}
+              exit={{ y: '100%' }}
+              transition={{ type: 'tween', duration: 0.2 }}
+            >
+              <div className="flex justify-center pt-2.5">
+                <span className="w-10 h-1 rounded-full bg-slate-300" aria-hidden="true" />
+              </div>
+              <div className="flex items-center justify-between px-4 pt-2 pb-3">
+                <h2 className="text-base font-bold text-slate-900">All sections</h2>
+                <button
+                  onClick={() => setIsMoreNavOpen(false)}
+                  aria-label="Close"
+                  className="w-10 h-10 -mr-2 flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-2 px-3">
+                {mobileMore.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      id={`more-tab-${item.id}`}
+                      onClick={() => openNavItem(item, true)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`flex flex-col items-center justify-center gap-1.5 min-h-[84px] px-2 py-3 rounded-xl border text-xs font-semibold text-center leading-tight cursor-pointer ${
+                        active ? 'border-[#23408e] bg-[#f5f8fd] text-[#23408e]' : 'border-slate-200 text-slate-700 active:bg-slate-50'
+                      }`}
+                    >
+                      <span className={`w-10 h-10 rounded-xl flex items-center justify-center ${active ? 'bg-[#23408e] text-white' : 'bg-[#eaf0fb] text-[#23408e]'}`}>
+                        <Icon size={18} />
+                      </span>
+                      {item.label.length > 24 ? item.short : item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       {/* Floating AI Assistant Chatbot at bottom-right corner with full application context */}
       <FloatingChatbot
         projects={userVisibleProjects}
@@ -2245,7 +2290,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.95 }}
             transition={{ duration: 0.25 }}
-            className="fixed bottom-6 left-6 z-50 max-w-md bg-slate-950 text-white p-4 rounded-2xl shadow-2xl border border-emerald-500/60 flex items-start gap-3.5"
+            className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] left-3 right-3 md:bottom-6 md:left-6 md:right-auto z-50 max-w-md bg-slate-950 text-white p-4 rounded-2xl shadow-2xl border border-emerald-500/60 flex items-start gap-3.5"
           >
             <div className="w-9 h-9 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center shrink-0 font-black">
               ✓
