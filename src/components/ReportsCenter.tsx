@@ -443,7 +443,7 @@ export default function ReportsCenter({ currentUser }: { currentUser: User }) {
                 Send to (comma-separated)
                 <input id="report-email-to" value={emailTo} onChange={(e) => setEmailTo(e.target.value)} className={`${field} w-full mt-1`} placeholder="name@company.com" />
               </label>
-              <p className="text-xs text-slate-500">Leave empty to send to the configured report recipients. The Excel file is attached.</p>
+              <p className="text-xs text-slate-500">Leave empty to send to the whole purchase department and the management copy list. The Excel file is attached.</p>
             </div>
             <div className="flex justify-end gap-2 px-6 py-4 border-t border-slate-200 bg-slate-50 rounded-b-2xl">
               <button onClick={() => setEmailOpen(false)} className="px-4 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-200 cursor-pointer">Cancel</button>

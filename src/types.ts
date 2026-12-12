@@ -536,12 +536,13 @@ export interface PurchaseOrderReceipt {
   paymentTerms?: string;
   creditDays?: number;
   dueDate?: string; // YYYY-MM-DD
-  reminderOn?: string; // YYYY-MM-DD, 2 days before the due date
+  reminderOn?: string; // YYYY-MM-DD, 2 days before the due date (first reminder)
   paymentStatus?: 'Unpaid' | 'Paid' | 'Not applicable'; // Not applicable = whole delivery rejected, no invoice
   paidOn?: string;
   paymentReference?: string;
   paidBy?: string;
   reminderSentAt?: string;
+  reminderStages?: number[]; // reminder emails already sent: 2 = 2 days before, 1 = 1 day before, 0 = on the due date
   reminderEmailStatus?: 'sent' | 'failed' | 'no-recipient';
   // Material verification (GRN). receivedQty above = accepted quantity (added to stock and invoiced)
   grnNumber?: string;

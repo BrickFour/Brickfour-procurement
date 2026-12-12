@@ -47,6 +47,16 @@ export const INITIAL_USERS: User[] = [
     role: 'admin',
     title: 'Purchase Executive (EXECUTIVE) - Purchase',
   },
+  {
+    // Master admin (management): gets the daily sheet / reports and every payment-due reminder
+    id: 'admin-hemant',
+    name: 'Hemant Sir',
+    email: 'hemant@brickfour.com',
+    password: 'Hemant@123',
+    role: 'admin',
+    department: 'Management',
+    title: 'Director / CEO (ADMIN) - Management',
+  },
   ...DEPARTMENT_USERS(),
   // Site managers are registered by an admin when a project is created (no sample site manager logins)
 ];

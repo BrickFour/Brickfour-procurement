@@ -857,12 +857,14 @@ export default function App() {
     setIsRaiseQueryOpen(true);
   };
 
-  // Site queries are communicated in-app only: the other party gets a bell notification and a pop-up.
+  // Site queries reach only that project's site manager and the purchase team: a bell notification,
+  // a pop-up and an email (the server picks the people; the sender is not notified).
   const notifyQueryEvent = (
     type: 'query-raised' | 'query-reply' | 'query-status',
-    query: Pick<SiteQuery, 'id' | 'projectId' | 'urgency'>,
+    query: Pick<SiteQuery, 'id' | 'projectId' | 'urgency' | 'projectName' | 'subject' | 'category' | 'materialName' | 'status'>,
     title: string,
-    message: string
+    message: string,
+    status?: SiteQuery['status']
   ) => {
     fetch('/api/notifications', {
       method: 'POST',
@@ -873,6 +875,14 @@ export default function App() {
         projectId: query.projectId,
         urgency: query.urgency,
         senderId: currentUser.id,
+        senderName: currentUser.name,
+        query: {
+          projectName: query.projectName,
+          subject: query.subject,
+          category: query.category,
+          materialName: query.materialName,
+          status: status || query.status,
+        },
         title,
         message: message.length > 220 ? `${message.slice(0, 217)}...` : message,
       }),
@@ -943,7 +953,8 @@ export default function App() {
         'query-status',
         targetQuery,
         `Query ${status === 'Resolved' ? 'resolved' : `marked ${status}`}: ${targetQuery.subject}`,
-        `${currentUser.name} (${roleLabel()}) changed the status of this ${targetQuery.projectName} query to ${status}.`
+        `${currentUser.name} (${roleLabel()}) changed the status of this ${targetQuery.projectName} query to ${status}.`,
+        status
       );
     }
   };

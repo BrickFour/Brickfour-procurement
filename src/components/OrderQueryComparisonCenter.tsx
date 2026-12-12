@@ -490,7 +490,7 @@ function DeliveryDialog({
               </div>
               <p className="text-xs text-amber-800 mt-2 inline-flex items-start gap-1.5">
                 <BellRing size={13} className="mt-0.5 shrink-0" />
-                Reminder email &amp; notification on {reminderOn ? fmtDate(reminderOn) : '—'} (2 days before).
+                Reminder email &amp; notification from {reminderOn ? fmtDate(reminderOn) : '—'}: 2 days before, 1 day before and on the due date.
               </p>
             </div>
           </div>

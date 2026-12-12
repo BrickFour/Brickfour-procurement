@@ -274,6 +274,8 @@ async function notify(
     link?: { view: 'rfqs' | 'pos' | 'queries' | 'approvals' | 'requests'; prId?: string; poNumber?: string; queryId?: string };
     /** Users who already know about it (e.g. the person who caused it) - no unread badge / pop-up for them */
     readBy?: string[];
+    /** Only these users see it (e.g. a site query: that project's site manager + the purchase team). Empty = everyone allowed by project. */
+    audience?: string[];
   }
 ) {
   try {
@@ -565,9 +567,9 @@ export async function createApp({ serveFrontend = true, scheduleJobs = true }: A
   const TARGET_EMAIL = process.env.NOTIFICATION_EMAIL || '';
   // Sender for all outgoing emails, e.g. "Brickfour Procurement <noreply@yourdomain.com>".
   // The domain must be verified in Resend, otherwise Resend only delivers to the account owner's address.
-  const EMAIL_FROM = process.env.EMAIL_FROM || 'No-Reply <onboarding@resend.dev>';
+  const EMAIL_FROM = process.env.EMAIL_FROM || 'Brickfour Procurement <noreply@brickfour.in>';
   if (!process.env.EMAIL_FROM) {
-    console.warn('[Email] EMAIL_FROM is not set. Using Resend test sender, which can only deliver to the Resend account owner.');
+    console.warn('[Email] EMAIL_FROM is not set. Using "Brickfour Procurement <noreply@brickfour.in>" (the domain must be verified in Resend).');
   }
   // Company name shown in the email header/footer (defaults to the sender's display name)
   const EMAIL_BRAND = process.env.EMAIL_BRAND || EMAIL_FROM.replace(/\s*<.*$/, '').replace(/"/g, '').trim() || 'Procurement';
@@ -2533,14 +2535,35 @@ Use "" for anything you could not find.`;
     }
   });
 
-  /* ---------------- Payment reminders (2 days before the due date) ---------------- */
+  /* ---------------- Payment reminders (2 days before, 1 day before and on the due date) ---------------- */
+  // One email per project per stage, sent only when at least one unpaid invoice of that project is at
+  // that stage. Goes to the project's admin (the admin who created the project, else the purchase admins),
+  // every Management admin (Hemant sir) and PAYMENT_REMINDER_EMAILS (else REPORT_EMAILS). Never NOTIFICATION_EMAIL.
 
-  const REMINDER_EMAILS = (process.env.ACCOUNTS_EMAIL || TARGET_EMAIL)
+  const REMINDER_STAGES = [2, 1, 0] as const; // days before the due date
+  const REMINDER_EXTRA_EMAILS = String(process.env.PAYMENT_REMINDER_EMAILS || process.env.REPORT_EMAILS || '')
     .split(',')
-    .map((s) => s.trim())
+    .map((s) => s.trim().toLowerCase())
     .filter((s) => isValidEmail(s));
-  const REMINDER_DAYS_BEFORE = 2;
+  const BLOCKED_REMINDER_EMAILS = new Set([TARGET_EMAIL.trim().toLowerCase()].filter(Boolean));
+  /** Management admins (e.g. Hemant sir, Director / CEO): copied on every payment reminder and report */
+  const isManagementUser = (u: any) => u?.role === 'admin' && /management/i.test(`${u?.department || ''} ${u?.title || ''}`);
   let reminderRunning = false;
+
+  async function paymentReminderRecipients(db: Db, projectId: string): Promise<string[]> {
+    const admins = (await db
+      .collection('users')
+      .find({ role: 'admin', deleted: { $ne: true } }, { projection: { _id: 0, id: 1, email: 1, role: 1, department: 1, title: 1 } })
+      .toArray()) as any[];
+    const project: any = projectId ? await db.collection('projects').findOne({ id: projectId }, { projection: { _id: 0, createdByAdminId: 1 } }) : null;
+    const owner = project?.createdByAdminId ? admins.filter((a) => a.id === project.createdByAdminId && isValidEmail(String(a.email || '').trim())) : [];
+    // The project's admin (else the purchase admins), plus management always
+    const projectAdmins = owner.length ? owner : admins.filter((a) => !isManagementUser(a));
+    const management = admins.filter(isManagementUser);
+    return [...new Set([...projectAdmins, ...management].map((a) => String(a.email || '').trim().toLowerCase()).concat(REMINDER_EXTRA_EMAILS))].filter(
+      (e) => isValidEmail(e) && !BLOCKED_REMINDER_EMAILS.has(e)
+    );
+  }
 
   async function runPaymentReminders(): Promise<void> {
     if (reminderRunning) return;
@@ -2556,15 +2579,18 @@ Use "" for anything you could not find.`;
         )
         .toArray();
 
+      // Invoices at a reminder stage today, grouped by project (one email per project per stage)
+      const dueByProject = new Map<string, { po: any; r: any; daysLeft: number }[]>();
+
       for (const po of list as any[]) {
         for (const r of po.receipts || []) {
-          if (r.paymentStatus !== 'Unpaid' || !r.reminderOn || r.reminderOn > today) continue;
+          if (r.paymentStatus !== 'Unpaid' || !r.reminderOn || r.reminderOn > today || !r.dueDate) continue;
           const daysLeft = Math.round((Date.parse(r.dueDate) - Date.parse(today)) / 86400000);
           const when = daysLeft > 1 ? `in ${daysLeft} days` : daysLeft === 1 ? 'tomorrow' : daysLeft === 0 ? 'today' : `${-daysLeft} day${daysLeft === -1 ? '' : 's'} ago`;
 
           if (daysLeft >= 0) {
             await notify(db, {
-              id: `due-${r.id}`,
+              id: `due-${r.id}-d${daysLeft}`,
               type: 'payment-due',
               title: `Payment due ${when}: ${po.vendorName}`,
               message: `Invoice ${r.invoiceNumber} for ${po.materialName} (${po.poNumber}) - Rs. ${formatINR(r.invoiceTotal)} due on ${fmtIso(r.dueDate)} (${r.paymentTerms}).`,
@@ -2584,55 +2610,89 @@ Use "" for anything you could not find.`;
             });
           }
 
-          // Reminder email: once per invoice (claimed atomically), retried up to 3 times if the email service fails
-          if (r.reminderSentAt || (r.reminderAttempts || 0) >= 3) continue;
+          // Emails only at 2 days before, 1 day before and on the due date. A missed stage is not sent late.
+          if (!(REMINDER_STAGES as readonly number[]).includes(daysLeft)) continue;
+          if ((r.reminderStages || []).includes(daysLeft)) continue;
           const claim = await col.updateOne(
-            { poNumber: po.poNumber, receipts: { $elemMatch: { id: r.id, reminderSentAt: { $exists: false } } } },
-            { $set: { 'receipts.$.reminderSentAt': new Date().toISOString() }, $inc: { 'receipts.$.reminderAttempts': 1 } }
+            { poNumber: po.poNumber, receipts: { $elemMatch: { id: r.id, paymentStatus: 'Unpaid', reminderStages: { $ne: daysLeft } } } },
+            { $addToSet: { 'receipts.$.reminderStages': daysLeft }, $set: { 'receipts.$.reminderSentAt': new Date().toISOString() } }
           );
           if (claim.modifiedCount !== 1) continue;
-          if (!REMINDER_EMAILS.length) {
-            await col.updateOne({ poNumber: po.poNumber, 'receipts.id': r.id }, { $set: { 'receipts.$.reminderEmailStatus': 'no-recipient' } });
-            continue;
-          }
-          const content: EmailContent = {
-            heading: daysLeft >= 0 ? `Vendor payment due ${when}` : 'Vendor payment overdue',
-            preheader: `Rs. ${formatINR(r.invoiceTotal)} to ${po.vendorName} is due on ${fmtIso(r.dueDate)}.`,
-            greeting: 'Dear Accounts Team,',
-            paragraphs: [
-              daysLeft >= 0
-                ? `This is a reminder that the following vendor invoice is due for payment ${when}, as per the agreed payment terms on ${po.poNumber}.`
-                : `The following vendor invoice was due for payment on ${fmtIso(r.dueDate)} and is still unpaid.`,
-            ],
-            details: [
-              { label: 'Vendor', value: po.vendorName },
-              { label: 'Invoice No.', value: r.invoiceNumber },
-              { label: 'Invoice Date', value: fmtIso(r.invoiceDate) },
-              { label: 'Amount Payable', value: `Rs. ${formatINR(r.invoiceTotal)}` },
-              { label: 'Due Date', value: fmtIso(r.dueDate) },
-              { label: 'Payment Terms', value: r.paymentTerms },
-              { label: 'Purchase Order', value: po.poNumber },
-              { label: 'Material', value: `${po.materialName} - ${r.receivedQty} ${po.unit}` },
-              { label: 'Project', value: po.projectName },
-            ],
-            sections: [{ title: 'After payment', text: 'Please mark the invoice as paid under Order Queries & Quotes > Purchase Orders so no further reminders are sent.' }],
-            closing: ['Regards,', `Procurement System, ${COMPANY.name}`],
-          };
-          let anySent = false;
-          let lastError = '';
-          for (const to of REMINDER_EMAILS) {
-            const sent = await sendAppEmail({ to, subject: `Payment ${daysLeft >= 0 ? `due ${when}` : 'overdue'}: ${po.vendorName} - Invoice ${r.invoiceNumber} (Rs. ${formatINR(r.invoiceTotal)})`, content, label: 'Payment reminder' });
-            if (sent.ok) anySent = true;
-            else lastError = sent.error || 'Email failed';
-          }
-          await col.updateOne(
-            { poNumber: po.poNumber, 'receipts.id': r.id },
-            anySent
-              ? { $set: { 'receipts.$.reminderEmailStatus': 'sent', 'receipts.$.reminderEmailedTo': REMINDER_EMAILS.join(', ') } }
-              : { $set: { 'receipts.$.reminderEmailStatus': 'failed', 'receipts.$.reminderEmailError': lastError }, $unset: { 'receipts.$.reminderSentAt': '' } }
-          );
-          console.log(`[Payments] Reminder for ${r.invoiceNumber} (${po.poNumber}, due ${r.dueDate}): ${anySent ? 'emailed' : `failed - ${lastError}`}`);
+          const key = String(po.projectId || po.projectName || 'none');
+          if (!dueByProject.has(key)) dueByProject.set(key, []);
+          dueByProject.get(key)!.push({ po, r, daysLeft });
         }
+      }
+
+      // Nothing due at a reminder stage: no email at all
+      for (const items of dueByProject.values()) {
+        const first = items[0].po;
+        const recipients = await paymentReminderRecipients(db, first.projectId);
+        const release = async (status: 'failed' | 'no-recipient', error = '') => {
+          for (const { po, r, daysLeft } of items) {
+            await col.updateOne(
+              { poNumber: po.poNumber, 'receipts.id': r.id },
+              { $pull: { 'receipts.$.reminderStages': daysLeft }, $set: { 'receipts.$.reminderEmailStatus': status, ...(error ? { 'receipts.$.reminderEmailError': error } : {}) } } as any
+            );
+          }
+        };
+        if (!recipients.length) {
+          await release('no-recipient');
+          continue;
+        }
+        items.sort((a, b) => a.daysLeft - b.daysLeft || String(a.po.vendorName).localeCompare(String(b.po.vendorName)));
+        const total = items.reduce((s, i) => s + (Number(i.r.invoiceTotal) || 0), 0);
+        const whenText = (d: number) => (d === 0 ? 'today' : d === 1 ? 'tomorrow' : `in ${d} days`);
+        const soonest = items[0].daysLeft;
+        const projectName = first.projectName || 'Project';
+        const count = items.length;
+        const content: EmailContent = {
+          heading: `${count} vendor payment${count === 1 ? '' : 's'} due ${count === 1 ? whenText(soonest) : 'soon'}`,
+          preheader: `${projectName}: Rs. ${formatINR(total)} payable to ${count} vendor invoice${count === 1 ? '' : 's'}.`,
+          greeting: 'Dear Sir,',
+          paragraphs: [
+            `This is a reminder that the following vendor invoice${count === 1 ? ' is' : 's are'} due for payment for ${projectName}, as per the agreed payment terms on the purchase orders.`,
+          ],
+          details: [
+            { label: 'Project', value: projectName },
+            { label: 'Invoices Due', value: String(count) },
+            { label: 'Total Payable', value: `Rs. ${formatINR(total)}` },
+          ],
+          sections: [
+            ...items.map(({ po, r, daysLeft }) => ({
+              title: `Due ${whenText(daysLeft)} (${fmtIso(r.dueDate)}): ${po.vendorName}`,
+              text: [
+                `Invoice ${r.invoiceNumber} dated ${fmtIso(r.invoiceDate)} - Rs. ${formatINR(r.invoiceTotal)}`,
+                `${po.poNumber} - ${po.materialName} (${r.receivedQty} ${po.unit})`,
+                `Payment terms: ${r.paymentTerms}`,
+              ].join('\n'),
+            })),
+            { title: 'After payment', text: 'Please mark the invoice as paid under Order Queries & Quotes > Purchase Orders so no further reminders are sent.' },
+          ],
+          closing: ['Regards,', `Procurement System, ${COMPANY.name}`],
+        };
+        const subject =
+          count === 1
+            ? `[${projectName}] Payment due ${whenText(soonest)}: ${items[0].po.vendorName} - Invoice ${items[0].r.invoiceNumber} (Rs. ${formatINR(total)})`
+            : `[${projectName}] ${count} vendor payments due - Rs. ${formatINR(total)}`;
+        let anySent = false;
+        let lastError = '';
+        for (const to of recipients) {
+          const sent = await sendAppEmail({ to, subject, content, label: 'Payment reminder' });
+          if (sent.ok) anySent = true;
+          else lastError = sent.error || 'Email failed';
+        }
+        if (!anySent) {
+          await release('failed', lastError);
+        } else {
+          for (const { po, r } of items) {
+            await col.updateOne(
+              { poNumber: po.poNumber, 'receipts.id': r.id },
+              { $set: { 'receipts.$.reminderEmailStatus': 'sent', 'receipts.$.reminderEmailedTo': recipients.join(', ') }, $unset: { 'receipts.$.reminderEmailError': '' } }
+            );
+          }
+        }
+        console.log(`[Payments] Reminder for ${projectName} (${count} invoice${count === 1 ? '' : 's'}): ${anySent ? `emailed ${recipients.length}` : `failed - ${lastError}`}`);
       }
     } finally {
       reminderRunning = false;
@@ -2754,10 +2814,25 @@ Use "" for anything you could not find.`;
 
   /* ---------------- Reports: JSON for the app, Excel download, email ---------------- */
 
-  const REPORT_EMAILS = (process.env.REPORT_EMAILS || TARGET_EMAIL)
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => isValidEmail(s));
+  // Report emails go to everyone in the purchase department (purchase-team logins, read from the database
+  // each time so new purchase staff are included automatically) plus REPORT_EMAILS (e.g. the director).
+  // They never fall back to NOTIFICATION_EMAIL.
+  const splitEmails = (value: unknown) =>
+    String(value || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => isValidEmail(s));
+  const REPORT_EXTRA_EMAILS = splitEmails(process.env.REPORT_EMAILS);
+  const isPurchaseUser = (u: any) =>
+    u?.role === 'admin' || /purchase|procurement/i.test(String(u?.department || '')) || /[-–]\s*(purchase|procurement)\s*$/i.test(String(u?.title || ''));
+  async function reportRecipients(db: Db): Promise<string[]> {
+    const users = await db
+      .collection('users')
+      .find({ deleted: { $ne: true } }, { projection: { _id: 0, email: 1, role: 1, department: 1, title: 1 } })
+      .toArray();
+    const purchase = users.filter(isPurchaseUser).map((u: any) => String(u.email || '').trim().toLowerCase());
+    return [...new Set([...purchase, ...REPORT_EXTRA_EMAILS])].filter((e) => isValidEmail(e));
+  }
   const REPORT_TYPES = ['pending', 'monthly', 'savings', 'vendors'] as const;
   type ReportType = (typeof REPORT_TYPES)[number];
   const isMonth = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
@@ -2850,8 +2925,9 @@ Use "" for anything you could not find.`;
    * the monthly purchase and savings reports for the previous month. Each is sent once (claimed in app_meta).
    */
   async function runScheduledReports(): Promise<void> {
-    if (!REPORT_EMAILS.length) return;
     const db = await getMongoDb();
+    const recipients = await reportRecipients(db);
+    if (!recipients.length) return;
     const meta = db.collection(META_COLLECTION);
     const today = todayIn(APP_TIMEZONE);
     const hour = Number(new Date().toLocaleString('en-GB', { timeZone: APP_TIMEZONE, hour: '2-digit', hour12: false }));
@@ -2873,7 +2949,7 @@ Use "" for anything you could not find.`;
       }
       try {
         const { report, performance } = await buildReport(db, job.type, job.params);
-        const sentTo = await emailReport(report, performance, REPORT_EMAILS);
+        const sentTo = await emailReport(report, performance, recipients);
         if (!sentTo.length) throw new Error('no email delivered');
         await meta.updateOne({ _id: job.key as any }, { $set: { sentAt: new Date(), sentTo } });
         console.log(`[Reports] ${report.title} (${report.period}) emailed to ${sentTo.join(', ')}`);
@@ -2960,9 +3036,9 @@ Use "" for anything you could not find.`;
         .filter(Boolean);
       const invalid = requested.filter((e) => !isValidEmail(e));
       if (invalid.length) throw new HttpError(400, `Please check this email address: ${invalid[0]}`);
-      const recipients = requested.length ? requested.slice(0, 10) : REPORT_EMAILS;
-      if (!recipients.length) throw new HttpError(400, 'Please enter an email address to send the report to.');
       const db = await getMongoDb();
+      const recipients = requested.length ? requested.slice(0, 10) : await reportRecipients(db);
+      if (!recipients.length) throw new HttpError(400, 'Please enter an email address to send the report to.');
       const { report, performance } = await buildReport(db, type, body);
       const sentTo = await emailReport(report, performance, recipients);
       if (!sentTo.length) throw new HttpError(502, 'The report email could not be delivered. Please try again later.');
@@ -3078,6 +3154,29 @@ Use "" for anything you could not find.`;
 
   /* ---------------- In-app notifications ---------------- */
 
+  /**
+   * People a site query belongs to: the project's manager / site manager(s) and the purchase team.
+   * Site managers of other projects and department staff are not included.
+   */
+  async function queryRecipients(db: Db, projectId: string): Promise<{ id: string; name?: string; email?: string; management?: boolean }[]> {
+    const users = (await db
+      .collection('users')
+      .find({ deleted: { $ne: true } }, { projection: { _id: 0, password: 0 } })
+      .toArray()) as any[];
+    const project: any = projectId ? await db.collection('projects').findOne({ id: projectId }, { projection: { _id: 0, managerId: 1, manager: 1, managerEmail: 1 } }) : null;
+    const siteTeam = users.filter((u) => u.role === 'site_manager' && projectId && (u.assignedProjectId === projectId || u.id === project?.managerId));
+    // Project manager recorded on the project but without a login of their own: still emailed
+    const extra =
+      project?.managerEmail && !siteTeam.some((u) => String(u.email || '').toLowerCase() === String(project.managerEmail).toLowerCase())
+        ? [{ id: project.managerId || `project-manager-${projectId}`, name: project.manager, email: project.managerEmail }]
+        : [];
+    const purchase = users.filter(isPurchaseUser);
+    const seen = new Set<string>();
+    return [...siteTeam, ...extra, ...purchase]
+      .filter((u) => u?.id && !seen.has(u.id) && seen.add(u.id))
+      .map((u) => ({ id: u.id, name: u.name, email: u.email, management: isManagementUser(u) }));
+  }
+
   let lastNotificationPurge = 0;
 
   app.get('/api/notifications', async (req, res) => {
@@ -3092,12 +3191,14 @@ Use "" for anything you could not find.`;
       }
       // Only notifications from the last 3 days are listed or counted, even before they are deleted
       const fresh = { createdAt: { $gte: notificationCutoffIso() } };
+      // A notification with an audience (e.g. a site query) is shown only to the people in it
+      const forUser = { $or: [{ audience: { $exists: false } }, { audience: { $size: 0 } }, { audience: userId }] };
       const filter: any = projectId
-        ? { $and: [fresh, { $or: [{ projectId }, { projectId: { $exists: false } }, { projectId: null }] }] }
-        : fresh;
+        ? { $and: [fresh, forUser, { $or: [{ projectId }, { projectId: { $exists: false } }, { projectId: null }] }] }
+        : { $and: [fresh, forUser] };
       const list = await db.collection('notifications').find(filter, { projection: { _id: 0, expiresAt: 0 } }).sort({ createdAt: -1 }).limit(60).toArray();
       const notifications = list.map((n: any) => {
-        const { readBy, ...rest } = n;
+        const { readBy, audience: _audience, ...rest } = n;
         return { ...rest, read: Array.isArray(readBy) && readBy.includes(userId) };
       });
       return res.json({ success: true, notifications, unread: notifications.filter((n) => !n.read).length });
@@ -3127,25 +3228,63 @@ Use "" for anything you could not find.`;
       const b = req.body || {};
       const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
-      // Site queries: in-app only (no email). The sender is marked as having read it.
+      // Site queries go only to the people of that project: its site manager(s) and the purchase team
+      // (in-app notification + email). The sender is not notified.
       if (b.type === 'query-raised' || b.type === 'query-reply' || b.type === 'query-status') {
         const queryId = str(b.queryId, 80);
         const title = str(b.title, 140);
         const message = str(b.message, 500);
         if (!queryId || !title || !message) throw new HttpError(400, 'queryId, title and message are required.');
         const senderId = str(b.senderId, 100);
+        const projectId = str(b.projectId, 100);
         const db = await getMongoDb();
+        const people = await queryRecipients(db, projectId);
+        const audience = people.map((u) => u.id).filter((id) => id !== senderId);
         await notify(db, {
           id: `${b.type}-${queryId}-${Date.now()}`,
           type: b.type,
           title,
           message,
           severity: b.type === 'query-raised' && str(b.urgency, 20) === 'Urgent' ? 'warning' : b.type === 'query-status' && /resolved/i.test(message) ? 'success' : 'info',
-          projectId: str(b.projectId, 100) || undefined,
+          projectId: projectId || undefined,
           link: { view: 'queries', queryId },
           readBy: senderId ? [senderId] : [],
+          audience: [...audience, ...(senderId ? [senderId] : [])],
         });
-        return res.json({ success: true });
+
+        // Email the same people (not the sender; management such as Hemant sir sees queries in the app only)
+        const q = b.query && typeof b.query === 'object' ? b.query : {};
+        const projectName = str(q.projectName, 120) || str(b.projectName, 120);
+        const emailed: string[] = [];
+        const to = [...new Set(people.filter((u) => u.id !== senderId && !u.management).map((u) => String(u.email || '').trim().toLowerCase()))].filter((e) => isValidEmail(e));
+        const appUrl = PUBLIC_APP_URL || `${req.protocol}://${req.get('host')}`;
+        for (const addr of to) {
+          const person = people.find((u) => String(u.email || '').trim().toLowerCase() === addr);
+          const sent = await sendAppEmail({
+            to: addr,
+            subject: `${projectName ? `[${projectName}] ` : ''}${title}`.slice(0, 200),
+            label: `Site query (${b.type})`,
+            content: {
+              heading: title,
+              preheader: message.slice(0, 120),
+              greeting: `Dear ${person?.name || 'Team'},`,
+              paragraphs: [message],
+              details: [
+                ...(projectName ? [{ label: 'Project', value: projectName }] : []),
+                ...(str(q.subject, 200) ? [{ label: 'Query', value: str(q.subject, 200) }] : []),
+                ...(str(q.category, 60) ? [{ label: 'Category', value: str(q.category, 60) }] : []),
+                ...(str(b.urgency, 20) ? [{ label: 'Urgency', value: str(b.urgency, 20) }] : []),
+                ...(str(q.materialName, 120) ? [{ label: 'Material', value: str(q.materialName, 120) }] : []),
+                ...(str(q.status, 30) ? [{ label: 'Status', value: str(q.status, 30) }] : []),
+                ...(str(b.senderName, 100) ? [{ label: 'From', value: str(b.senderName, 100) }] : []),
+              ],
+              ...(/^https:\/\//i.test(appUrl) ? { cta: { label: 'Open the query', url: `${appUrl}/` } } : {}),
+              closing: ['Regards,', `Procurement System, ${COMPANY.name}`],
+            },
+          }).catch(() => ({ ok: false }));
+          if (sent.ok) emailed.push(addr);
+        }
+        return res.json({ success: true, notified: audience.length, emailed });
       }
 
       if (b.type !== 'rfq-sent') throw new HttpError(400, 'Unsupported notification type.');
